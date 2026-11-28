@@ -70,7 +70,7 @@ const REG_KERNEL: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\k
 const REG_BACKUP: &str = "Software\\CodyRainy\\ExplorerGameMode\\LatencyBackup";
 const REG_RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TIMER_RUN_NAME: &str = "TimerResolution";
-const TIMER_TOOL: &str = "C:\\Delay Destroyer Tools\\Timer Resolution\\SetTimerResolution.exe";
+const TIMER_TOOL: &str = "C:\\Explorer Game Mode Tools\\Timer Resolution\\SetTimerResolution.exe";
 const TIMER_URL: &str = "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/SetTimerResolution.exe";
 
 static GAME_MODE: AtomicBool = AtomicBool::new(false);

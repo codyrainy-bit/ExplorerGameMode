@@ -126,8 +126,8 @@ The workflow in `.github/workflows/build.yml`:
 Create a release by pushing a version tag:
 
 ```bat
-git tag -a v1.1.1 -m "Explorer Game Mode v1.1.1"
-git push origin v1.1.1
+git tag -a v1.1.2 -m "Explorer Game Mode v1.1.2"
+git push origin v1.1.2
 ```
 
 ## Repository contents

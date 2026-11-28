@@ -1,6 +1,11 @@
-# Explorer Game Mode v1.1.1
+# Explorer Game Mode v1.1.2
 
-This update brings the DPC Latency Tweaker features in line with the CodyRainy batch, adds automatic timer-resolution startup, and makes the low-latency power plan available directly from the app.
+This update moves the tools to the Explorer Game Mode folder and keeps timer-resolution startup and the low-latency power plan available directly from the app.
+
+## Tool folder
+
+- The app and batch now use `C:\Explorer Game Mode Tools` for the timer tool and power plan.
+- The timer startup entry points to the new folder automatically.
 
 ## Highlights
 
@@ -14,7 +19,7 @@ This update brings the DPC Latency Tweaker features in line with the CodyRainy b
 
 The tray menu now has a **Timer at startup: ON/OFF** item.
 
-- **ON** installs `SetTimerResolution.exe` to `C:\Delay Destroyer Tools\Timer Resolution`, adds it to the Windows startup entry, and starts it immediately at **0.504 ms**.
+- **ON** installs `SetTimerResolution.exe` to `C:\Explorer Game Mode Tools\Timer Resolution`, adds it to the Windows startup entry, and starts it immediately at **0.504 ms**.
 - **OFF** removes the startup entry and stops the timer tool.
 - If the tool is not present, the app downloads it from this repository automatically.
 - The existing **Enable 0.5 ms timer** and **Disable 0.5 ms timer** items still control the timer for the current session.

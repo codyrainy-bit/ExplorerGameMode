@@ -165,7 +165,7 @@ $deviceNames = @(
 
 function Get-DownloadedPowerPlan {
     $url = 'https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/powerplans/CodyRainy%20LowLatency%20Power%20Plan.pow'
-    $dest = 'C:\Delay Destroyer Tools\Power Plan\CodyRainy LowLatency Power Plan.pow'
+    $dest = 'C:\Explorer Game Mode Tools\Power Plan\CodyRainy LowLatency Power Plan.pow'
 
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -192,7 +192,7 @@ function Import-PowerScheme([string]$File, [string]$Name, [switch]$CreateIfMissi
 
     $folders = @()
     if ($AppDir) { $folders += (Join-Path $AppDir 'powerplans') }
-    $folders += 'C:\Delay Destroyer Tools\Power Plan'
+    $folders += 'C:\Explorer Game Mode Tools\Power Plan'
 
     $source = $null
     foreach ($folder in $folders) {
@@ -341,8 +341,8 @@ function Invoke-Apply {
     Save-PowerState $powerBefore
 
     Write-Log 'Adding DPC Checker startup entry.'
-    if (Test-Path -LiteralPath 'C:\Delay Destroyer Tools\DPC Checker\dpclat.exe') {
-        New-ItemProperty -LiteralPath $runKey -Name 'DPC Checker' -Value 'C:\Delay Destroyer Tools\DPC Checker\dpclat.exe' -PropertyType String -Force | Out-Null
+    if (Test-Path -LiteralPath 'C:\Explorer Game Mode Tools\DPC Checker\dpclat.exe') {
+        New-ItemProperty -LiteralPath $runKey -Name 'DPC Checker' -Value 'C:\Explorer Game Mode Tools\DPC Checker\dpclat.exe' -PropertyType String -Force | Out-Null
     } else {
         Write-Log 'DPC Checker was not found; skipping its startup entry.'
     }
@@ -455,7 +455,7 @@ function Invoke-PowerOn([string]$File, [string]$Name) {
     $script:state = [ordered]@{ Power = [ordered]@{ Created = @(); Renamed = @() } }
     $guid = Import-PowerScheme $File $Name -CreateIfMissing
     if (-not $guid) {
-        Add-Failure "Could not find or import $Name. Place the .pow file in C:\Delay Destroyer Tools\Power Plan."
+        Add-Failure "Could not find or import $Name. Place the .pow file in C:\Explorer Game Mode Tools\Power Plan."
         return
     }
 
