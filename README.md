@@ -41,7 +41,7 @@ Right-click the tray icon and open **DPC Latency Tweaker**:
 | **Enable 0.5 ms timer** | Requests Windows' finest timer resolution (0.5 ms) while Explorer Game Mode is running. | No |
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
-| **Apply recommended tweaks** | Applies the reversible latency profile, process priorities, svchost grouping, device tweaks, and power plan. | Yes |
+| **Apply LowLatencyTweaks** | Applies the reversible latency profile, process priorities, svchost grouping, device tweaks, and power plan. | Yes |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
 | **CodyRainy power plan → Turn on LowLatency Powerplan** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy power plan → Turn off** | Restores the plan that was active before the toggle. | Yes |
@@ -75,7 +75,7 @@ C:\ProgramData\CodyRainy\ExplorerGameMode\extended-state.json
 > Timer resolution is not the same as input-to-display latency. It can help timer-sensitive games, frame limiters, emulators, and audio scheduling, but it will not reduce GPU render time or network ping. A 0.5 ms timer also increases timer interrupts, power use, and heat. Use it while gaming rather than all day.
 
 > [!IMPORTANT]
-> **Apply recommended tweaks** and **Restore previous settings** need administrator permission. Windows shows a UAC prompt. The normal game-mode hotkeys do not require administrator rights.
+> **Apply LowLatencyTweaks** and **Restore previous settings** need administrator permission. Windows shows a UAC prompt. The normal game-mode hotkeys do not require administrator rights.
 
 ## Emergency recovery
 

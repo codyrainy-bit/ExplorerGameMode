@@ -1218,7 +1218,7 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Timer at startup: OFF"
     });
-    let apply = wide("Apply recommended tweaks (admin)...");
+    let apply = wide("Apply LowLatencyTweaks (admin)...");
     let restore_latency = wide("Restore previous settings (admin)...");
     let power_label = wide("CodyRainy LowLatency Power Plan");
     let power_on = wide("Turn on");
