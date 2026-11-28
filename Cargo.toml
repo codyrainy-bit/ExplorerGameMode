@@ -1,6 +1,6 @@
 [package]
 name = "explorer-game-mode"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 
 [[bin]]
@@ -14,6 +14,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

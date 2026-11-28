@@ -4,9 +4,13 @@
 
 # Explorer Game Mode
 
-A small native Windows utility that lets you stop Windows Explorer manually while gaming and restore it instantly when you are finished.
+**with DPC Latency Tweaker**
 
-The app is written in **Rust** using direct Win32 APIs. It does not require .NET, installation, or administrator rights.
+A small native Windows utility that lets you stop Windows Explorer manually while gaming, restore it instantly, and tune Windows timer latency from the system tray.
+
+Created by [codyrainy](https://github.com/codyrainy-bit).
+
+The app is written in **Rust** using direct Win32 APIs. It does not require .NET, an installer, or administrator rights for the normal game-mode hotkeys.
 
 > [!WARNING]
 > While game mode is enabled, the desktop, taskbar, system tray, File Explorer shell, and related Windows shell features are unavailable. Some launchers, overlays, Alt+Tab behavior, and shell-dependent features may behave differently.
@@ -21,99 +25,114 @@ The executable is compiled automatically on **GitHub Actions** using `windows-la
 
 1. Run `ExplorerGameMode.exe`.
 2. Look for the game-controller icon in the system tray or its hidden-icons overflow.
-3. Press **Ctrl+Alt+G** to enable game mode.
-   - Windows Explorer is stopped.
-   - The app keeps Explorer stopped until you disable game mode.
-4. Press **Ctrl+Alt+G** again to restore Explorer.
-5. Press **Ctrl+Alt+E** at any time to leave game mode and restore Explorer immediately.
+3. Press **Ctrl+Alt+G** to stop Explorer and enter game mode.
+4. Press **Ctrl+Alt+G** again to leave game mode and restore Explorer.
+5. Press **Ctrl+Alt+E** at any time to restore Explorer immediately.
+6. **Right-click the tray icon** to open the **DPC Latency Tweaker** menu.
 
-You can also double-click the tray icon to toggle game mode or use its right-click menu. Exiting the app, signing out, or shutting down restores Explorer.
+Double-clicking the tray icon also toggles game mode.
 
-### Important behavior
+## DPC Latency Tweaker
 
-- Game detection is **manual**. The app does not inspect or detect running games.
-- The tray icon disappears while Explorer is stopped, but the global hotkeys continue working.
-- The icon is embedded in the executable; no separate `.ico` file is required.
-- Only `explorer.exe` is stopped. Games and other applications are not closed.
-- The app restores Explorer when it exits normally or encounters an unexpected error.
+Right-click the tray icon and open **DPC Latency Tweaker**:
+
+| Option | What it does | Administrator |
+|---|---|---|
+| **Enable 0.5 ms timer** | Requests Windows' finest timer resolution (0.5 ms) while Explorer Game Mode is running. | No |
+| **Disable 0.5 ms timer** | Releases the app's timer request. | No |
+| **Apply recommended tweaks** | Applies a small, reversible latency profile. | Yes |
+| **Restore previous settings** | Restores the values saved before the first apply. | Yes |
+
+The recommended profile changes:
+
+- `Win32PrioritySeparation` = 40
+- `NetworkThrottlingIndex` = disabled (`0xFFFFFFFF`)
+- `SystemResponsiveness` = 10
+- Games MMCSS task: priority 6, scheduling category `High`, SFIO `High`
+- `GlobalTimerResolutionRequests` = 1 (requires a restart to take effect)
+
+Before changing anything, the app saves the previous values under:
+
+```text
+HKCU\Software\codyrainy\ExplorerGameMode\LatencyBackup
+```
+
+> [!NOTE]
+> Timer resolution is not the same as input-to-display latency. It can help timer-sensitive games, frame limiters, emulators, and audio scheduling, but it will not reduce GPU render time or network ping. A 0.5 ms timer also increases timer interrupts, power use, and heat. Use it while gaming rather than all day.
+
+> [!IMPORTANT]
+> **Apply recommended tweaks** and **Restore previous settings** need administrator permission. Windows shows a UAC prompt. The normal game-mode hotkeys do not require administrator rights.
 
 ## Emergency recovery
 
-If the hotkeys do not work:
+If Explorer does not return, do any of the following:
 
-1. Press **Ctrl+Shift+Esc** to open Task Manager.
-2. Select **File → Run new task**.
-3. Enter `explorer.exe` and press **Enter**.
+- Press **Ctrl+Alt+E**.
+- Run **`Restore Explorer.cmd`** from the app folder.
+- Open Task Manager with **Ctrl+Shift+Esc**, choose **Run new task**, and start `explorer.exe`.
 
-Alternatively, run **`Restore Explorer.cmd`** from this repository. It stops the game-mode app and restarts Explorer if needed.
+## Build
 
-## Memory usage
+Requirements:
 
-The native Rust version has been measured at approximately:
+- Windows 10 or Windows 11
+- Stable Rust with the MSVC toolchain
 
-- **9–10 MB working set**
-- **2–3 MB private memory**
+Build from the repository root:
 
-Usage varies by Windows version and system state. Any net memory saving also depends on how much RAM Explorer is using before game mode is enabled.
-
-## Build on Windows
-
-### Prerequisites
-
-- 64-bit Windows
-- [Rust and Cargo](https://rustup.rs/) installed through `rustup`
-
-### Build
-
-```powershell
+```bat
 cargo build --release --locked
 ```
 
-The compiled executable is created at:
+The executable is written to:
 
 ```text
 target\release\ExplorerGameMode.exe
 ```
 
-You can also run `Build.cmd`, which builds the app and copies the executable to `bin\ExplorerGameMode.exe`.
+Or run:
 
-### Application icon
-
-`game_mode_icon.ico` is embedded into the executable as a Win32 resource. The repository includes the precompiled `game_mode_icon.res` file, and `build.rs` links it automatically.
-
-If you replace the icon, update `app.rc` if necessary and regenerate the resource with the Windows SDK Resource Compiler:
-
-```powershell
-rc.exe /nologo /fo game_mode_icon.res app.rc
+```bat
+Build.cmd
 ```
 
-## GitHub Actions builds
+which copies the executable to `bin\ExplorerGameMode.exe`.
+
+## GitHub Actions
 
 The workflow in `.github/workflows/build.yml`:
 
-- Runs on `windows-latest`
-- Installs stable Rust
-- Builds with `cargo build --release --locked`
-- Verifies the executable exists
-- Uploads `ExplorerGameMode.exe` as a build artifact
-- Creates a GitHub Release with the executable when a version tag such as `v1.0.0` is pushed
+1. Checks out the repository.
+2. Installs stable Rust.
+3. Runs `cargo build --release --locked`.
+4. Verifies that `ExplorerGameMode.exe` was created.
+5. Uploads the executable as a build artifact.
+6. Publishes a GitHub Release when a tag beginning with `v` is pushed.
 
-You can also start a build manually from the repository's **Actions** tab. Manual builds provide an artifact but do not create a release.
+Create a release by pushing a version tag:
+
+```bat
+git tag -a v1.1.0 -m "Explorer Game Mode v1.1.0"
+git push origin v1.1.0
+```
 
 ## Repository contents
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Native Rust application and Win32 behavior |
+| `src/main.rs` | Native Rust application, tray menu, game mode, and latency tweaker |
 | `Cargo.toml` / `Cargo.lock` | Rust package and reproducible dependencies |
-| `build.rs` | Embeds the icon resource at link time |
-| `game_mode_icon.ico` | Original application icon |
-| `app.rc` | Windows resource definition |
-| `game_mode_icon.res` | Precompiled icon resource used by the build |
+| `build.rs` | Embeds the icon and version resource at link time |
+| `game_mode_icon.ico` | Application icon |
+| `app.rc` | Windows icon and version resource definition |
+| `game_mode_icon.res` | Precompiled icon and version resource used by the build |
 | `Build.cmd` | Local Windows build helper |
 | `Restore Explorer.cmd` | Emergency Explorer recovery |
 | `.github/workflows/build.yml` | GitHub Actions build and release workflow |
+| `assets/icon.png` | README image |
 
 ## Notes
 
 Tested on 64-bit Windows 11. Use game mode only if you are comfortable temporarily losing the Windows desktop shell.
+
+The DPC Latency Tweaker is optional. The game-mode hotkeys work without changing any latency settings.

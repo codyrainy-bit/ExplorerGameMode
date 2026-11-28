@@ -13,16 +13,25 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
     TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
+    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+    CreateMutexW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
+    PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    IsUserAnAdmin, ShellExecuteExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO,
+    NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -34,11 +43,35 @@ const TRAY_CALLBACK: u32 = WM_APP + 1;
 const MENU_TOGGLE: u32 = 1001;
 const MENU_RESTORE: u32 = 1002;
 const MENU_EXIT: u32 = 1003;
+const MENU_LATENCY_ENABLE: u32 = 1010;
+const MENU_LATENCY_DISABLE: u32 = 1011;
+const MENU_LATENCY_APPLY: u32 = 1012;
+const MENU_LATENCY_RESTORE: u32 = 1013;
+const MENU_ABOUT: u32 = 1014;
+const MENU_GITHUB: u32 = 1015;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
+const APP_NAME: &str = "Explorer Game Mode";
+const APP_TAGLINE: &str = "DPC Latency Tweaker";
+const GITHUB_URL: &str = "https://github.com/codyrainy-bit";
+
+const REG_PRIORITY_CONTROL: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\PriorityControl";
+const REG_SYSTEM_PROFILE: &str =
+    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile";
+const REG_GAMES_TASK: &str =
+    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games";
+const REG_KERNEL: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel";
+const REG_BACKUP: &str = "Software\\codyrainy\\ExplorerGameMode\\LatencyBackup";
+
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
+static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_ICON: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static WINDOW_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+type NtSetTimerResolutionFn = unsafe extern "system" fn(u32, u8, *mut u32) -> i32;
+type NtQueryTimerResolutionFn = unsafe extern "system" fn(*mut u32, *mut u32, *mut u32) -> i32;
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -138,9 +171,9 @@ unsafe fn tray_data(game_mode: bool, add_icon: bool) -> NOTIFYICONDATAW {
     set_wide(
         &mut data.szTip,
         if game_mode {
-            "Explorer Game Mode - ON"
+            "Explorer Game Mode by codyrainy - ON"
         } else {
-            "Explorer Game Mode - OFF"
+            "Explorer Game Mode by codyrainy - OFF"
         },
     );
 
@@ -167,19 +200,23 @@ unsafe fn delete_tray() {
     Shell_NotifyIconW(NIM_DELETE, &data);
 }
 
-unsafe fn show_balloon() {
+unsafe fn balloon(title: &str, message: &str) {
     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = WINDOW_HANDLE.load(Ordering::SeqCst);
     data.uID = TRAY_ID;
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO;
-    set_wide(&mut data.szInfoTitle, "Explorer Game Mode");
-    set_wide(
-        &mut data.szInfo,
-        "Ctrl+Alt+G toggles game mode. Ctrl+Alt+E always restores Explorer.",
-    );
+    set_wide(&mut data.szInfoTitle, title);
+    set_wide(&mut data.szInfo, message);
     Shell_NotifyIconW(NIM_MODIFY, &data);
+}
+
+unsafe fn show_balloon() {
+    balloon(
+        APP_NAME,
+        "Right-click the tray icon for DPC Latency Tweaker. Ctrl+Alt+G toggles game mode.",
+    );
 }
 
 unsafe fn toggle_game_mode() {
@@ -198,21 +235,708 @@ unsafe fn restore_game_mode() {
     update_tray(true);
 }
 
+unsafe fn timer_proc(name: &[u8]) -> Option<*const c_void> {
+    let module = LoadLibraryW(wide("ntdll.dll").as_ptr());
+    if module.is_null() {
+        return None;
+    }
+    GetProcAddress(module, name.as_ptr()).map(|function| function as *const c_void)
+}
+
+unsafe fn query_timer_ms() -> f64 {
+    if let Some(proc) = timer_proc(b"NtQueryTimerResolution\0") {
+        let query: NtQueryTimerResolutionFn = std::mem::transmute(proc);
+        let mut minimum = 0u32;
+        let mut maximum = 0u32;
+        let mut current = 0u32;
+        if query(&mut minimum, &mut maximum, &mut current) >= 0 {
+            return current as f64 / 10_000.0;
+        }
+    }
+    0.0
+}
+
+unsafe fn enable_timer() {
+    let Some(proc) = timer_proc(b"NtSetTimerResolution\0") else {
+        show_error("The Windows timer API could not be loaded.");
+        return;
+    };
+    let set: NtSetTimerResolutionFn = std::mem::transmute(proc);
+    let mut actual = 0u32;
+    if set(5000, 1, &mut actual) >= 0 {
+        TIMER_ENABLED.store(true, Ordering::SeqCst);
+        let milliseconds = if actual > 0 {
+            actual as f64 / 10_000.0
+        } else {
+            query_timer_ms()
+        };
+        balloon(
+            "DPC Latency Tweaker",
+            &format!("Timer resolution is now {:.3} ms.", milliseconds),
+        );
+    } else {
+        show_error("Windows refused the 0.5 ms timer request.");
+    }
+}
+
+unsafe fn release_timer() {
+    if !TIMER_ENABLED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(proc) = timer_proc(b"NtSetTimerResolution\0") {
+        let set: NtSetTimerResolutionFn = std::mem::transmute(proc);
+        let mut actual = 0u32;
+        set(5000, 0, &mut actual);
+    }
+}
+
+unsafe fn disable_timer() {
+    release_timer();
+    balloon(
+        "DPC Latency Tweaker",
+        &format!(
+            "Timer request released. System timer: {:.3} ms.",
+            query_timer_ms()
+        ),
+    );
+}
+
+unsafe fn reg_open(root: HKEY, path: &str, access: u32) -> Option<HKEY> {
+    let path_w = wide(path);
+    let mut key: HKEY = null_mut();
+    if RegOpenKeyExW(root, path_w.as_ptr(), 0, access, &mut key) == 0 {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+unsafe fn reg_create(root: HKEY, path: &str) -> Option<HKEY> {
+    let path_w = wide(path);
+    let mut key: HKEY = null_mut();
+    let status = RegCreateKeyExW(
+        root,
+        path_w.as_ptr(),
+        0,
+        null(),
+        REG_OPTION_NON_VOLATILE,
+        KEY_WRITE,
+        null(),
+        &mut key,
+        null_mut(),
+    );
+    if status == 0 {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+unsafe fn key_get_dword(key: HKEY, name: &str) -> Option<u32> {
+    let name_w = wide(name);
+    let mut value: u32 = 0;
+    let mut size: u32 = 4;
+    let mut kind: u32 = 0;
+    let status = RegQueryValueExW(
+        key,
+        name_w.as_ptr(),
+        null(),
+        &mut kind,
+        &mut value as *mut u32 as *mut u8,
+        &mut size,
+    );
+    if status == 0 && kind == REG_DWORD && size == 4 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+unsafe fn key_get_string(key: HKEY, name: &str) -> Option<String> {
+    let name_w = wide(name);
+    let mut size: u32 = 0;
+    let mut kind: u32 = 0;
+    let status = RegQueryValueExW(
+        key,
+        name_w.as_ptr(),
+        null(),
+        &mut kind,
+        null_mut(),
+        &mut size,
+    );
+    if status != 0 && status != 234 {
+        return None;
+    }
+    if kind != REG_SZ || size < 2 {
+        return None;
+    }
+
+    let mut buffer = vec![0u16; (size as usize + 1) / 2 + 1];
+    let mut buffer_size = (buffer.len() * 2) as u32;
+    let status = RegQueryValueExW(
+        key,
+        name_w.as_ptr(),
+        null(),
+        &mut kind,
+        buffer.as_mut_ptr() as *mut u8,
+        &mut buffer_size,
+    );
+    if status != 0 {
+        return None;
+    }
+
+    let length = buffer
+        .iter()
+        .position(|character| *character == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+unsafe fn key_set_dword(key: HKEY, name: &str, value: u32) -> bool {
+    let name_w = wide(name);
+    RegSetValueExW(
+        key,
+        name_w.as_ptr(),
+        0,
+        REG_DWORD,
+        &value as *const u32 as *const u8,
+        4,
+    ) == 0
+}
+
+unsafe fn key_set_string(key: HKEY, name: &str, value: &str) -> bool {
+    let name_w = wide(name);
+    let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    RegSetValueExW(
+        key,
+        name_w.as_ptr(),
+        0,
+        REG_SZ,
+        data.as_ptr() as *const u8,
+        (data.len() * 2) as u32,
+    ) == 0
+}
+
+unsafe fn reg_get_dword(root: HKEY, path: &str, name: &str) -> Option<u32> {
+    let key = reg_open(root, path, KEY_READ)?;
+    let value = key_get_dword(key, name);
+    RegCloseKey(key);
+    value
+}
+
+unsafe fn reg_get_string(root: HKEY, path: &str, name: &str) -> Option<String> {
+    let key = reg_open(root, path, KEY_READ)?;
+    let value = key_get_string(key, name);
+    RegCloseKey(key);
+    value
+}
+
+unsafe fn reg_set_dword(root: HKEY, path: &str, name: &str, value: u32) -> bool {
+    let Some(key) = reg_open(root, path, KEY_SET_VALUE) else {
+        return false;
+    };
+    let result = key_set_dword(key, name, value);
+    RegCloseKey(key);
+    result
+}
+
+unsafe fn reg_set_string(root: HKEY, path: &str, name: &str, value: &str) -> bool {
+    let Some(key) = reg_open(root, path, KEY_SET_VALUE) else {
+        return false;
+    };
+    let result = key_set_string(key, name, value);
+    RegCloseKey(key);
+    result
+}
+
+unsafe fn reg_delete(root: HKEY, path: &str, name: &str) -> bool {
+    let Some(key) = reg_open(root, path, KEY_SET_VALUE) else {
+        return false;
+    };
+    let name_w = wide(name);
+    let status = RegDeleteValueW(key, name_w.as_ptr());
+    RegCloseKey(key);
+    status == 0 || status == 2
+}
+
+struct LatencyBackup {
+    win32_priority: Option<u32>,
+    network_throttling: Option<u32>,
+    system_responsiveness: Option<u32>,
+    games_gpu_priority: Option<u32>,
+    games_priority: Option<u32>,
+    games_scheduling: Option<String>,
+    games_sfio: Option<String>,
+    global_timer: Option<u32>,
+}
+
+unsafe fn capture_backup() -> LatencyBackup {
+    LatencyBackup {
+        win32_priority: reg_get_dword(
+            HKEY_LOCAL_MACHINE,
+            REG_PRIORITY_CONTROL,
+            "Win32PrioritySeparation",
+        ),
+        network_throttling: reg_get_dword(
+            HKEY_LOCAL_MACHINE,
+            REG_SYSTEM_PROFILE,
+            "NetworkThrottlingIndex",
+        ),
+        system_responsiveness: reg_get_dword(
+            HKEY_LOCAL_MACHINE,
+            REG_SYSTEM_PROFILE,
+            "SystemResponsiveness",
+        ),
+        games_gpu_priority: reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "GPU Priority"),
+        games_priority: reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Priority"),
+        games_scheduling: reg_get_string(
+            HKEY_LOCAL_MACHINE,
+            REG_GAMES_TASK,
+            "Scheduling Category",
+        ),
+        games_sfio: reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "SFIO Priority"),
+        global_timer: reg_get_dword(
+            HKEY_LOCAL_MACHINE,
+            REG_KERNEL,
+            "GlobalTimerResolutionRequests",
+        ),
+    }
+}
+
+unsafe fn backup_dword(key: HKEY, name: &str, value: Option<u32>) -> bool {
+    let exists = value.is_some() as u32;
+    let exists_name = format!("{}Exists", name);
+    key_set_dword(key, name, value.unwrap_or(0))
+        && key_set_dword(key, &exists_name, exists)
+}
+
+unsafe fn backup_string(key: HKEY, name: &str, value: Option<&str>) -> bool {
+    let exists = value.is_some() as u32;
+    let exists_name = format!("{}Exists", name);
+    key_set_string(key, name, value.unwrap_or(""))
+        && key_set_dword(key, &exists_name, exists)
+}
+
+unsafe fn save_backup(backup: &LatencyBackup) -> bool {
+    let Some(key) = reg_create(HKEY_CURRENT_USER, REG_BACKUP) else {
+        return false;
+    };
+
+    let mut ok = true;
+    ok &= backup_dword(key, "Win32PrioritySeparation", backup.win32_priority);
+    ok &= backup_dword(key, "NetworkThrottlingIndex", backup.network_throttling);
+    ok &= backup_dword(key, "SystemResponsiveness", backup.system_responsiveness);
+    ok &= backup_dword(key, "GamesGpuPriority", backup.games_gpu_priority);
+    ok &= backup_dword(key, "GamesPriority", backup.games_priority);
+    ok &= backup_string(
+        key,
+        "GamesSchedulingCategory",
+        backup.games_scheduling.as_deref(),
+    );
+    ok &= backup_string(key, "GamesSfioPriority", backup.games_sfio.as_deref());
+    ok &= backup_dword(
+        key,
+        "GlobalTimerResolutionRequests",
+        backup.global_timer,
+    );
+    if ok {
+        ok &= key_set_dword(key, "BackupValid", 1);
+    }
+
+    RegCloseKey(key);
+    ok
+}
+
+unsafe fn optional_dword(key: HKEY, name: &str) -> Option<u32> {
+    let exists = key_get_dword(key, &format!("{}Exists", name)).unwrap_or(0);
+    if exists == 1 {
+        key_get_dword(key, name)
+    } else {
+        None
+    }
+}
+
+unsafe fn optional_string(key: HKEY, name: &str) -> Option<String> {
+    let exists = key_get_dword(key, &format!("{}Exists", name)).unwrap_or(0);
+    if exists == 1 {
+        key_get_string(key, name)
+    } else {
+        None
+    }
+}
+
+unsafe fn load_backup() -> Option<LatencyBackup> {
+    let key = reg_open(HKEY_CURRENT_USER, REG_BACKUP, KEY_READ)?;
+    if key_get_dword(key, "BackupValid").unwrap_or(0) != 1 {
+        RegCloseKey(key);
+        return None;
+    }
+
+    let backup = LatencyBackup {
+        win32_priority: optional_dword(key, "Win32PrioritySeparation"),
+        network_throttling: optional_dword(key, "NetworkThrottlingIndex"),
+        system_responsiveness: optional_dword(key, "SystemResponsiveness"),
+        games_gpu_priority: optional_dword(key, "GamesGpuPriority"),
+        games_priority: optional_dword(key, "GamesPriority"),
+        games_scheduling: optional_string(key, "GamesSchedulingCategory"),
+        games_sfio: optional_string(key, "GamesSfioPriority"),
+        global_timer: optional_dword(key, "GlobalTimerResolutionRequests"),
+    };
+    RegCloseKey(key);
+    Some(backup)
+}
+
+unsafe fn apply_latency_settings() -> Result<(), String> {
+    if load_backup().is_none() {
+        let backup = capture_backup();
+        if !save_backup(&backup) {
+            return Err(
+                "Could not save the current latency settings before changing them.".to_string(),
+            );
+        }
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+
+    if !reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_PRIORITY_CONTROL,
+        "Win32PrioritySeparation",
+        40,
+    ) {
+        failures.push("Win32PrioritySeparation".to_string());
+    }
+    if !reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_SYSTEM_PROFILE,
+        "NetworkThrottlingIndex",
+        0xFFFF_FFFF,
+    ) {
+        failures.push("NetworkThrottlingIndex".to_string());
+    }
+    if !reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_SYSTEM_PROFILE,
+        "SystemResponsiveness",
+        10,
+    ) {
+        failures.push("SystemResponsiveness".to_string());
+    }
+    if !reg_set_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "GPU Priority", 8) {
+        failures.push("GPU Priority".to_string());
+    }
+    if !reg_set_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Priority", 6) {
+        failures.push("Games Priority".to_string());
+    }
+    if !reg_set_string(
+        HKEY_LOCAL_MACHINE,
+        REG_GAMES_TASK,
+        "Scheduling Category",
+        "High",
+    ) {
+        failures.push("Scheduling Category".to_string());
+    }
+    if !reg_set_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "SFIO Priority", "High") {
+        failures.push("SFIO Priority".to_string());
+    }
+    if !reg_set_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_KERNEL,
+        "GlobalTimerResolutionRequests",
+        1,
+    ) {
+        failures.push("GlobalTimerResolutionRequests".to_string());
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Could not update: {}.", failures.join(", ")))
+    }
+}
+
+unsafe fn restore_dword(
+    root: HKEY,
+    path: &str,
+    name: &str,
+    value: Option<u32>,
+    failures: &mut Vec<String>,
+) {
+    let ok = match value {
+        Some(value) => reg_set_dword(root, path, name, value),
+        None => reg_delete(root, path, name),
+    };
+    if !ok {
+        failures.push(name.to_string());
+    }
+}
+
+unsafe fn restore_string(
+    root: HKEY,
+    path: &str,
+    name: &str,
+    value: Option<&str>,
+    failures: &mut Vec<String>,
+) {
+    let ok = match value {
+        Some(value) => reg_set_string(root, path, name, value),
+        None => reg_delete(root, path, name),
+    };
+    if !ok {
+        failures.push(name.to_string());
+    }
+}
+
+unsafe fn restore_latency_settings() -> Result<(), String> {
+    let Some(backup) = load_backup() else {
+        return Err("No previous settings backup was found.".to_string());
+    };
+
+    let mut failures: Vec<String> = Vec::new();
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_PRIORITY_CONTROL,
+        "Win32PrioritySeparation",
+        backup.win32_priority,
+        &mut failures,
+    );
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_SYSTEM_PROFILE,
+        "NetworkThrottlingIndex",
+        backup.network_throttling,
+        &mut failures,
+    );
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_SYSTEM_PROFILE,
+        "SystemResponsiveness",
+        backup.system_responsiveness,
+        &mut failures,
+    );
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_GAMES_TASK,
+        "GPU Priority",
+        backup.games_gpu_priority,
+        &mut failures,
+    );
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_GAMES_TASK,
+        "Priority",
+        backup.games_priority,
+        &mut failures,
+    );
+    restore_string(
+        HKEY_LOCAL_MACHINE,
+        REG_GAMES_TASK,
+        "Scheduling Category",
+        backup.games_scheduling.as_deref(),
+        &mut failures,
+    );
+    restore_string(
+        HKEY_LOCAL_MACHINE,
+        REG_GAMES_TASK,
+        "SFIO Priority",
+        backup.games_sfio.as_deref(),
+        &mut failures,
+    );
+    restore_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_KERNEL,
+        "GlobalTimerResolutionRequests",
+        backup.global_timer,
+        &mut failures,
+    );
+
+    if failures.is_empty() {
+        reg_delete(HKEY_CURRENT_USER, REG_BACKUP, "BackupValid");
+        Ok(())
+    } else {
+        Err(format!("Could not restore: {}.", failures.join(", ")))
+    }
+}
+
+unsafe fn current_exe_path() -> Result<String, String> {
+    let mut buffer = vec![0u16; 1024];
+    let length = GetModuleFileNameW(null_mut(), buffer.as_mut_ptr(), buffer.len() as u32);
+    if length == 0 {
+        return Err("Could not determine the application path.".to_string());
+    }
+    buffer.truncate(length as usize);
+    Ok(String::from_utf16_lossy(&buffer))
+}
+
+unsafe fn run_elevated(argument: &str) -> Result<(), String> {
+    let executable = current_exe_path()?;
+    let verb = wide("runas");
+    let file = wide(&executable);
+    let parameters = wide(argument);
+
+    let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+
+    if ShellExecuteExW(&mut info) == 0 {
+        let code = GetLastError();
+        if code == 1223 {
+            return Err("Administrator permission was cancelled.".to_string());
+        }
+        return Err(format!(
+            "Could not start the elevated helper (error {}).",
+            code
+        ));
+    }
+    if info.hProcess.is_null() {
+        return Err("The elevated helper did not start correctly.".to_string());
+    }
+
+    let wait = WaitForSingleObject(info.hProcess, 120_000);
+    let mut exit_code: u32 = 1;
+    if wait == 0 {
+        GetExitCodeProcess(info.hProcess, &mut exit_code);
+    }
+    CloseHandle(info.hProcess);
+
+    if wait != 0 {
+        return Err("The elevated helper did not finish in time.".to_string());
+    }
+    if exit_code == 0 {
+        Ok(())
+    } else {
+        Err("The elevated helper reported an error.".to_string())
+    }
+}
+
+unsafe fn run_latency_action(apply: bool) {
+    if IsUserAnAdmin() != 0 {
+        let result = if apply {
+            apply_latency_settings()
+        } else {
+            restore_latency_settings()
+        };
+        match result {
+            Ok(()) => balloon(
+                APP_NAME,
+                if apply {
+                    "Recommended latency settings applied. Restart Windows for the global timer change."
+                } else {
+                    "Previous latency settings restored."
+                },
+            ),
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if apply {
+        "--apply-latency"
+    } else {
+        "--restore-latency"
+    };
+    match run_elevated(argument) {
+        Ok(()) => balloon(
+            APP_NAME,
+            if apply {
+                "Recommended latency settings applied. Restart Windows for the global timer change."
+            } else {
+                "Previous latency settings restored."
+            },
+        ),
+        Err(error) => show_error(&error),
+    }
+}
+
+fn latency_helper(apply: bool) -> i32 {
+    let result = unsafe {
+        if apply {
+            apply_latency_settings()
+        } else {
+            restore_latency_settings()
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+unsafe fn show_about() {
+    let text = format!(
+        "{}\n{}\n\nCreated by codyrainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the DPC Latency Tweaker menu.",
+        APP_NAME, APP_TAGLINE, GITHUB_URL
+    );
+    let text_w = wide(&text);
+    let title_w = wide(&format!("About {}", APP_NAME));
+    MessageBoxW(
+        null_mut(),
+        text_w.as_ptr(),
+        title_w.as_ptr(),
+        MB_OK | MB_ICONINFORMATION,
+    );
+}
+
+unsafe fn open_github() {
+    let operation = wide("open");
+    let url = wide(GITHUB_URL);
+    ShellExecuteW(
+        null_mut(),
+        operation.as_ptr(),
+        url.as_ptr(),
+        null(),
+        null(),
+        SW_SHOWNORMAL,
+    );
+}
+
 unsafe fn show_tray_menu(window: HWND) {
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return;
     }
+    let submenu = CreatePopupMenu();
+    if submenu.is_null() {
+        DestroyMenu(menu);
+        return;
+    }
 
+    let title = wide("Explorer Game Mode by codyrainy");
     let status = wide(if GAME_MODE.load(Ordering::SeqCst) {
-        "Game mode: ON"
+        "Explorer Game Mode: ON"
     } else {
-        "Game mode: OFF"
+        "Explorer Game Mode: OFF"
     });
     let toggle = wide("Toggle game mode (Ctrl+Alt+G)");
     let restore = wide("Restore Explorer (Ctrl+Alt+E)");
+    let latency = wide("DPC Latency Tweaker");
+    let timer_on = wide(if TIMER_ENABLED.load(Ordering::SeqCst) {
+        "0.5 ms timer: ON"
+    } else {
+        "Enable 0.5 ms timer"
+    });
+    let timer_off = wide("Disable 0.5 ms timer");
+    let apply = wide("Apply recommended tweaks (admin)...");
+    let restore_latency = wide("Restore previous settings (admin)...");
+    let current_timer = query_timer_ms();
+    let timer_status_text = if current_timer > 0.0 {
+        format!("System timer: {:.3} ms", current_timer)
+    } else {
+        "System timer: unavailable".to_string()
+    };
+    let timer_status = wide(&timer_status_text);
+    let about = wide("About Explorer Game Mode");
+    let github = wide("GitHub: codyrainy-bit");
     let exit = wide("Exit and restore Explorer");
 
+    AppendMenuW(menu, MF_STRING, 0, title.as_ptr());
     AppendMenuW(
         menu,
         MF_STRING | MF_DISABLED | MF_GRAYED,
@@ -222,6 +946,50 @@ unsafe fn show_tray_menu(window: HWND) {
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, MENU_TOGGLE as usize, toggle.as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_RESTORE as usize, restore.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    let checked = if TIMER_ENABLED.load(Ordering::SeqCst) {
+        MF_CHECKED
+    } else {
+        0
+    };
+    AppendMenuW(
+        submenu,
+        MF_STRING | checked,
+        MENU_LATENCY_ENABLE as usize,
+        timer_on.as_ptr(),
+    );
+    AppendMenuW(
+        submenu,
+        MF_STRING,
+        MENU_LATENCY_DISABLE as usize,
+        timer_off.as_ptr(),
+    );
+    AppendMenuW(submenu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        submenu,
+        MF_STRING,
+        MENU_LATENCY_APPLY as usize,
+        apply.as_ptr(),
+    );
+    AppendMenuW(
+        submenu,
+        MF_STRING,
+        MENU_LATENCY_RESTORE as usize,
+        restore_latency.as_ptr(),
+    );
+    AppendMenuW(submenu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        submenu,
+        MF_STRING | MF_DISABLED | MF_GRAYED,
+        0,
+        timer_status.as_ptr(),
+    );
+    AppendMenuW(menu, MF_POPUP, submenu as usize, latency.as_ptr());
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, MENU_ABOUT as usize, about.as_ptr());
+    AppendMenuW(menu, MF_STRING, MENU_GITHUB as usize, github.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, MENU_EXIT as usize, exit.as_ptr());
 
@@ -241,6 +1009,15 @@ unsafe fn show_tray_menu(window: HWND) {
     match command as u32 {
         MENU_TOGGLE => toggle_game_mode(),
         MENU_RESTORE => restore_game_mode(),
+        MENU_LATENCY_ENABLE => enable_timer(),
+        MENU_LATENCY_DISABLE => disable_timer(),
+        MENU_LATENCY_APPLY => run_latency_action(true),
+        MENU_LATENCY_RESTORE => {
+            release_timer();
+            run_latency_action(false);
+        }
+        MENU_ABOUT => show_about(),
+        MENU_GITHUB => open_github(),
         MENU_EXIT => {
             PostMessageW(window, WM_CLOSE, 0, 0);
         }
@@ -288,10 +1065,12 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_QUERYENDSESSION => {
+            release_timer();
             restore_explorer();
             1
         }
         WM_ENDSESSION => {
+            release_timer();
             restore_explorer();
             0
         }
@@ -300,6 +1079,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_DESTROY => {
+            release_timer();
             PostQuitMessage(0);
             0
         }
@@ -314,8 +1094,6 @@ unsafe extern "system" fn window_proc(
         }
     }
 }
-
-static WINDOW_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
 struct MutexGuard(HANDLE);
 
@@ -332,8 +1110,13 @@ impl Drop for MutexGuard {
 fn show_error(message: &str) {
     unsafe {
         let text = wide(message);
-        let title = wide("Explorer Game Mode");
-        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        let title = wide(APP_NAME);
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 
@@ -368,7 +1151,7 @@ fn run() -> Result<(), String> {
             return Err("Could not register the application window class.".to_string());
         }
 
-        let title = wide("Explorer Game Mode");
+        let title = wide(APP_NAME);
         let window = CreateWindowExW(
             0,
             class_name.as_ptr(),
@@ -388,7 +1171,10 @@ fn run() -> Result<(), String> {
         }
         WINDOW_HANDLE.store(window, Ordering::SeqCst);
 
-        TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            Ordering::SeqCst,
+        );
 
         if RegisterHotKey(
             window,
@@ -427,6 +1213,7 @@ fn run() -> Result<(), String> {
             DispatchMessageW(&message);
         }
 
+        release_timer();
         GAME_MODE.store(false, Ordering::SeqCst);
         restore_explorer();
         KillTimer(window, TIMER_ID);
@@ -440,8 +1227,23 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--apply-latency")
+    {
+        std::process::exit(latency_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--restore-latency")
+    {
+        std::process::exit(latency_helper(false));
+    }
+
     let result = catch_unwind(AssertUnwindSafe(run));
     unsafe {
+        release_timer();
         restore_explorer();
     }
 

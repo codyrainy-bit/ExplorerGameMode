@@ -1,4 +1,4 @@
-name: Build Windows app
+name: Build Explorer Game Mode
 
 on:
   workflow_dispatch:
