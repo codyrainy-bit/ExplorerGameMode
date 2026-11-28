@@ -53,6 +53,7 @@ const MENU_GITHUB: u32 = 1015;
 const MENU_POWER_ON: u32 = 1016;
 const MENU_POWER_OFF: u32 = 1017;
 const MENU_TIMER_STARTUP: u32 = 1018;
+const MENU_CLOSE_EPIC: u32 = 1019;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
 const APP_NAME: &str = "Explorer Game Mode";
@@ -1158,6 +1159,45 @@ fn timer_startup_helper(enable: bool) -> i32 {
     }
 }
 
+unsafe fn close_epic_launcher() {
+    let targets = [
+        "EpicGamesLauncher.exe",
+        "EpicOnlineServicesUserHelper.exe",
+        "FortniteBootstrapper.exe",
+    ];
+    let mut closed = 0;
+    let mut failed = Vec::new();
+    for name in targets {
+        if !process_running(name) {
+            continue;
+        }
+        let success = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", name])
+            .creation_flags(0x0800_0000)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if success {
+            closed += 1;
+        } else {
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        show_error(&format!(
+            "Could not close: {}\n\nTry running Explorer Game Mode as administrator.",
+            failed.join(", ")
+        ));
+    } else if closed == 0 {
+        show_info("Epic Games Launcher", "Epic Games Launcher is not running.");
+    } else {
+        show_info(
+            "Epic Games Launcher",
+            "Epic Games Launcher was closed. The game itself is not affected.",
+        );
+    }
+}
+
 unsafe fn show_about() {
     let text = format!(
         "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the DPC Latency Tweaker menu.",
@@ -1219,6 +1259,7 @@ unsafe fn show_tray_menu(window: HWND) {
         "Timer at startup: OFF"
     });
     let apply = wide("Apply LowLatencyTweaks (admin)...");
+    let close_epic = wide("Close Epic Games Launcher");
     let restore_latency = wide("Restore previous settings (admin)...");
     let power_label = wide("CodyRainy LowLatency Power Plan");
     let power_on = wide("Turn on");
@@ -1231,9 +1272,9 @@ unsafe fn show_tray_menu(window: HWND) {
     };
     let timer_status = wide(&timer_status_text);
     let profile_status = wide(if profile_applied() {
-        "Recommended profile: applied"
+        "LowLatencyTweaks: applied"
     } else {
-        "Recommended profile: not applied"
+        "LowLatencyTweaks: not applied"
     });
     let about = wide("About Explorer Game Mode");
     let github = wide("GitHub: CodyRainy");
@@ -1322,6 +1363,13 @@ unsafe fn show_tray_menu(window: HWND) {
     AppendMenuW(menu, MF_POPUP, submenu as usize, latency.as_ptr());
 
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_CLOSE_EPIC as usize,
+        close_epic.as_ptr(),
+    );
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, MENU_ABOUT as usize, about.as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_GITHUB as usize, github.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -1346,6 +1394,7 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_ENABLE => enable_timer(),
         MENU_LATENCY_DISABLE => disable_timer(),
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
+        MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
             release_timer();

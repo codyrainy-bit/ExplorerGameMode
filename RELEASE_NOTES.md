@@ -24,6 +24,12 @@ The tray menu now has a **Timer at startup: ON/OFF** item.
 - If the tool is not present, the app downloads it from this repository automatically.
 - The existing **Enable 0.5 ms timer** and **Disable 0.5 ms timer** items still control the timer for the current session.
 
+## Epic Games Launcher cleanup
+
+- New **Close Epic Games Launcher** tray item closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe`.
+- Frees the launcher's RAM after Fortnite or another Epic game is already running.
+- The game itself is not closed.
+
 ## CodyRainy LowLatency Power Plan
 
 - The app imports and activates the **CodyRainy LowLatency Power Plan** from the `powerplans` folder.

@@ -42,6 +42,7 @@ Right-click the tray icon and open **DPC Latency Tweaker**:
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
 | **Apply LowLatencyTweaks** | Applies the reversible latency profile, process priorities, svchost grouping, device tweaks, and power plan. | Yes |
+| **Close Epic Games Launcher** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
 | **CodyRainy power plan → Turn on LowLatency Powerplan** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy power plan → Turn off** | Restores the plan that was active before the toggle. | Yes |
