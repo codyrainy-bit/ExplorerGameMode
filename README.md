@@ -28,7 +28,7 @@ The executable is compiled automatically on **GitHub Actions** using `windows-la
 3. Press **Ctrl+Alt+G** to stop Explorer and enter game mode.
 4. Press **Ctrl+Alt+G** again to leave game mode and restore Explorer.
 5. Press **Ctrl+Alt+E** at any time to restore Explorer immediately.
-6. **Right-click the tray icon** to open the **Lower Latency and Extra RAM Tweaks** menu. Hover over a menu item for about two seconds to see a short description.
+6. **Right-click the tray icon** to open the **Lower Latency and Extra RAM Tweaks** menu. Hover over a menu item for about two seconds to see a short description in a hint window.
 
 Double-clicking the tray icon also toggles game mode.
 

@@ -45,7 +45,7 @@ Working-set trimming can cause brief page faults or hitches when Steam reloads d
 
 - Hover over any tray menu item for about two seconds to see a short description of what it does.
 - Descriptions cover game mode, restore, timer controls, timer at startup, Steam RAM Tweaks, the latency profile, the power plan, Epic Games Launcher cleanup, About, GitHub, and Exit.
-- The description appears as a tray notification and does not change any setting.
+- The description appears in a small hint window next to the menu and does not change any setting.
 
 ## Epic Games Launcher cleanup
 

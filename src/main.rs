@@ -9,7 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
-    LPARAM, LRESULT, POINT, WPARAM,
+    LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    DrawTextW, GetDC, GetStockObject, InvalidateRect, ReleaseDC, SelectObject, UpdateWindow,
+    COLOR_BTNFACE, DEFAULT_GUI_FONT, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -57,6 +61,11 @@ const MENU_TIMER_STARTUP: u32 = 1018;
 const MENU_CLOSE_EPIC: u32 = 1019;
 const MENU_STEAM_TWEAKS: u32 = 1020;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
+const HINT_CLASS_NAME: &str = "ExplorerGameModeHintWindow";
+const HINT_STATIC_ID: usize = 1;
+const HINT_WIDTH: i32 = 380;
+const HINT_PADDING: i32 = 10;
+const SS_NOPREFIX: u32 = 0x0000_0080;
 
 const APP_NAME: &str = "Explorer Game Mode";
 const APP_TAGLINE: &str = "Lower Latency and Extra RAM Tweaks";
@@ -88,6 +97,9 @@ static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
 static STEAM_TRIM_ENABLED: AtomicBool = AtomicBool::new(false);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static MENU_HINT_ID: AtomicU32 = AtomicU32::new(0);
+static MENU_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static HINT_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static HINT_TEXT_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_ICON: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static WINDOW_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -1716,6 +1728,188 @@ unsafe fn open_github() {
     );
 }
 
+unsafe extern "system" fn hint_window_proc(
+    window: HWND,
+    message: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_ERASEBKGND => 1,
+        _ => DefWindowProcW(window, message, w_param, l_param),
+    }
+}
+
+unsafe fn hide_menu_hint() {
+    let hint = HINT_WINDOW.load(Ordering::SeqCst);
+    if !hint.is_null() {
+        ShowWindow(hint, SW_HIDE);
+    }
+}
+
+unsafe fn menu_item_position(menu: HMENU, item: u32) -> Option<u32> {
+    let count = GetMenuItemCount(menu);
+    if count <= 0 {
+        return None;
+    }
+    for position in 0..count as u32 {
+        if GetMenuItemID(menu, position as i32) == item {
+            return Some(position);
+        }
+    }
+    None
+}
+
+unsafe fn show_menu_hint(title: &str, message: &str, menu: HMENU, item: u32) {
+    let mut hint = HINT_WINDOW.load(Ordering::SeqCst);
+    if hint.is_null() {
+        let class_name = wide(HINT_CLASS_NAME);
+        let instance = GetModuleHandleW(null());
+        hint = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            class_name.as_ptr(),
+            null(),
+            WS_POPUP | WS_BORDER,
+            0,
+            0,
+            HINT_WIDTH,
+            80,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hint.is_null() {
+            return;
+        }
+        HINT_WINDOW.store(hint, Ordering::SeqCst);
+
+        let static_name = wide("STATIC");
+        let text = CreateWindowExW(
+            0,
+            static_name.as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            HINT_PADDING,
+            HINT_PADDING,
+            HINT_WIDTH - HINT_PADDING * 2,
+            60,
+            hint,
+            HINT_STATIC_ID as HMENU,
+            instance,
+            null(),
+        );
+        if text.is_null() {
+            DestroyWindow(hint);
+            HINT_WINDOW.store(null_mut(), Ordering::SeqCst);
+            return;
+        }
+        HINT_TEXT_HANDLE.store(text, Ordering::SeqCst);
+        SendMessageW(
+            text,
+            WM_SETFONT,
+            GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
+            1,
+        );
+    }
+
+    let text = HINT_TEXT_HANDLE.load(Ordering::SeqCst);
+    if text.is_null() {
+        return;
+    }
+
+    let full = format!("{title}\n{message}");
+    let full_w = wide(&full);
+    SetWindowTextW(text, full_w.as_ptr());
+
+    let hdc = GetDC(hint);
+    let old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+    let mut measure: RECT = std::mem::zeroed();
+    measure.right = HINT_WIDTH - HINT_PADDING * 2;
+    DrawTextW(
+        hdc,
+        full_w.as_ptr(),
+        -1,
+        &mut measure,
+        DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+    SelectObject(hdc, old_font);
+    ReleaseDC(hint, hdc);
+
+    let height = (measure.bottom + HINT_PADDING * 2).clamp(60, 220);
+    let mut x = 8;
+    let mut y = 8;
+    let mut positioned = false;
+
+    if !menu.is_null() {
+        if let Some(position) = menu_item_position(menu, item) {
+            let owner = WINDOW_HANDLE.load(Ordering::SeqCst);
+            let mut item_rect: RECT = std::mem::zeroed();
+            if !owner.is_null()
+                && GetMenuItemRect(owner, menu, position, &mut item_rect) != 0
+            {
+                x = item_rect.right + 6;
+                y = item_rect.top;
+                if x + HINT_WIDTH > GetSystemMetrics(SM_CXSCREEN) {
+                    x = item_rect.left - HINT_WIDTH - 6;
+                }
+                if x < 0 {
+                    x = 8;
+                }
+                if y + height > GetSystemMetrics(SM_CYSCREEN) {
+                    y = GetSystemMetrics(SM_CYSCREEN) - height - 8;
+                }
+                if y < 0 {
+                    y = 8;
+                }
+                positioned = true;
+            }
+        }
+    }
+
+    if !positioned {
+        let mut point: POINT = std::mem::zeroed();
+        GetCursorPos(&mut point);
+        x = point.x + 16;
+        y = point.y + 16;
+        if x + HINT_WIDTH > GetSystemMetrics(SM_CXSCREEN) {
+            x = point.x - HINT_WIDTH - 16;
+        }
+        if y + height > GetSystemMetrics(SM_CYSCREEN) {
+            y = point.y - height - 16;
+        }
+        if x < 0 {
+            x = 8;
+        }
+        if y < 0 {
+            y = 8;
+        }
+    }
+
+    SetWindowPos(
+        hint,
+        HWND_TOPMOST,
+        x,
+        y,
+        HINT_WIDTH,
+        height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+    SetWindowPos(
+        text,
+        null_mut(),
+        HINT_PADDING,
+        HINT_PADDING,
+        HINT_WIDTH - HINT_PADDING * 2,
+        height - HINT_PADDING * 2,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    InvalidateRect(hint, null(), 1);
+    UpdateWindow(hint);
+}
+
 fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
     match item {
         MENU_TOGGLE => Some((
@@ -1954,6 +2148,7 @@ unsafe fn show_tray_menu(window: HWND) {
     );
     MENU_OPEN.store(false, Ordering::SeqCst);
     KillTimer(window, TIMER_MENU_HINT);
+    hide_menu_hint();
 
     match command as u32 {
         MENU_TOGGLE => toggle_game_mode(),
@@ -2002,9 +2197,12 @@ unsafe extern "system" fn window_proc(
         },
         WM_MENUSELECT => {
             let item = (w_param & 0xFFFF) as u32;
+            let menu = l_param as HMENU;
             if item == 0xFFFF || menu_hint(item).is_none() {
                 KillTimer(window, TIMER_MENU_HINT);
+                hide_menu_hint();
             } else {
+                MENU_HANDLE.store(menu, Ordering::SeqCst);
                 MENU_HINT_ID.store(item, Ordering::SeqCst);
                 SetTimer(window, TIMER_MENU_HINT, 1800, None);
             }
@@ -2022,7 +2220,8 @@ unsafe extern "system" fn window_proc(
                 if MENU_OPEN.load(Ordering::SeqCst) {
                     let item = MENU_HINT_ID.load(Ordering::SeqCst);
                     if let Some((title, message)) = menu_hint(item) {
-                        balloon(title, message);
+                        let menu = MENU_HANDLE.load(Ordering::SeqCst);
+                        show_menu_hint(title, message, menu, item);
                     }
                 }
             }
@@ -2052,6 +2251,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             release_timer();
+            let hint = HINT_WINDOW.swap(null_mut(), Ordering::SeqCst);
+            if !hint.is_null() {
+                DestroyWindow(hint);
+            }
+            HINT_TEXT_HANDLE.store(null_mut(), Ordering::SeqCst);
             PostQuitMessage(0);
             0
         }
@@ -2135,6 +2339,14 @@ fn run() -> Result<(), String> {
         if RegisterClassW(&class) == 0 {
             return Err("Could not register the application window class.".to_string());
         }
+
+        let hint_class_name = wide(HINT_CLASS_NAME);
+        let mut hint_class: WNDCLASSW = std::mem::zeroed();
+        hint_class.lpfnWndProc = Some(hint_window_proc);
+        hint_class.hInstance = instance;
+        hint_class.lpszClassName = hint_class_name.as_ptr();
+        hint_class.hbrBackground = (COLOR_BTNFACE + 1) as HBRUSH;
+        let _ = RegisterClassW(&hint_class);
 
         let title = wide(APP_NAME);
         let window = CreateWindowExW(
