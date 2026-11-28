@@ -1,0 +1,14 @@
+﻿NoSteamWebHelper Reloaded
+=========================
+
+Source: https://github.com/xowny/NoSteamWebHelper-Reloaded
+Release: 1.3
+License: GNU General Public License v3.0 (see LICENSE)
+
+Files:
+- umpdc.dll
+- umpdc_system.dll
+
+These files are redistributed unchanged so Explorer Game Mode can install
+them into the Steam folder automatically. The mod is not part of Explorer
+Game Mode and remains under its original GPL-3.0 license.
