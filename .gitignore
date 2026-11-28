@@ -1,0 +1,7 @@
+/target/
+/bin/
+*.pdb
+*.rs.bk
+source-icon-check.png
+embedded-icon-check.png
+resource-id1-check.png
