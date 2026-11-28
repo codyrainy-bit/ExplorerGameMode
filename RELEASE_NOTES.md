@@ -1,4 +1,4 @@
-# Explorer Game Mode v1.1.2
+# Explorer Game Mode v1.1.0
 
 This update moves the tools to the Explorer Game Mode folder and keeps timer-resolution startup and the low-latency power plan available directly from the app.
 
