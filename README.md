@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="128" alt="Explorer Game Mode controller icon">
+</p>
+
 # Explorer Game Mode
 
 A small native Windows utility that lets you stop Windows Explorer manually while gaming and restore it instantly when you are finished.
