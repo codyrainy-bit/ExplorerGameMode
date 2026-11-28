@@ -23,8 +23,8 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
-    PROCESS_TERMINATE,
+    CreateMutexW, GetExitCodeProcess, OpenProcess, SetProcessWorkingSetSize, TerminateProcess,
+    WaitForSingleObject, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const HOTKEY_TOGGLE: i32 = 1;
 const HOTKEY_RESTORE: i32 = 2;
 const TIMER_ID: usize = 1;
+const TIMER_MENU_HINT: usize = 2;
 const TRAY_ID: u32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 1;
 const MENU_TOGGLE: u32 = 1001;
@@ -54,7 +55,7 @@ const MENU_POWER_ON: u32 = 1016;
 const MENU_POWER_OFF: u32 = 1017;
 const MENU_TIMER_STARTUP: u32 = 1018;
 const MENU_CLOSE_EPIC: u32 = 1019;
-const MENU_STEAM_MOD: u32 = 1020;
+const MENU_STEAM_TWEAKS: u32 = 1020;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
 const APP_NAME: &str = "Explorer Game Mode";
@@ -80,9 +81,13 @@ const STEAM_MOD_SYSTEM_URL: &str =
     "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/steam/umpdc_system.dll";
 const STEAM_MOD_DLL_SIZE: u64 = 111_616;
 const STEAM_MOD_SYSTEM_SIZE: u64 = 92_448;
+const STEAM_TRIM_INTERVAL_SECS: u64 = 10;
 
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
 static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
+static STEAM_TRIM_ENABLED: AtomicBool = AtomicBool::new(false);
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static MENU_HINT_ID: AtomicU32 = AtomicU32::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_ICON: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static WINDOW_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -1161,7 +1166,7 @@ fn timer_startup_helper(enable: bool) -> i32 {
     }
 }
 
-fn steam_mod_log(message: &str) {
+fn steam_tweaks_log(message: &str) {
     let base = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -1175,7 +1180,7 @@ fn steam_mod_log(message: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(base.join("steam-mod.log"))
+        .open(base.join("steam-tweaks.log"))
     {
         use std::io::Write;
         let _ = writeln!(file, "[{timestamp}] {message}");
@@ -1212,23 +1217,75 @@ fn steam_mod_expected(directory: &Path) -> bool {
         && steam_mod_file_matches(&directory.join("umpdc_system.dll"), STEAM_MOD_SYSTEM_SIZE)
 }
 
-unsafe fn steam_mod_enabled() -> bool {
-    reg_get_dword(HKEY_CURRENT_USER, REG_SETTINGS, "SteamModEnabled").unwrap_or(1) != 0
+unsafe fn steam_tweaks_enabled() -> bool {
+    reg_get_dword(HKEY_CURRENT_USER, REG_SETTINGS, "SteamRamTweaksEnabled")
+        .or_else(|| reg_get_dword(HKEY_CURRENT_USER, REG_SETTINGS, "SteamModEnabled"))
+        .unwrap_or(1)
+        != 0
 }
 
-unsafe fn set_steam_mod_enabled(enabled: bool) -> bool {
+unsafe fn set_steam_tweaks_enabled(enabled: bool) -> bool {
     let Some(key) = reg_create(HKEY_CURRENT_USER, REG_SETTINGS) else {
         return false;
     };
-    let result = key_set_dword(key, "SteamModEnabled", if enabled { 1 } else { 0 });
+    let result = key_set_dword(
+        key,
+        "SteamRamTweaksEnabled",
+        if enabled { 1 } else { 0 },
+    );
     RegCloseKey(key);
     result
 }
 
-unsafe fn steam_mod_active() -> bool {
-    steam_install_dir()
-        .map(|directory| steam_mod_expected(&directory))
-        .unwrap_or(false)
+unsafe fn steam_tweaks_active() -> bool {
+    steam_tweaks_enabled()
+        && steam_install_dir()
+            .map(|directory| steam_mod_expected(&directory))
+            .unwrap_or(false)
+}
+
+unsafe fn trim_steam_processes() -> usize {
+    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snapshot == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut trimmed = 0;
+
+    if Process32FirstW(snapshot, &mut entry) != 0 {
+        loop {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|character| *character == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            if name.eq_ignore_ascii_case("steam.exe")
+                || name.eq_ignore_ascii_case("steamwebhelper.exe")
+            {
+                let process = OpenProcess(
+                    PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA,
+                    0,
+                    entry.th32ProcessID,
+                );
+                if !process.is_null() {
+                    if SetProcessWorkingSetSize(process, usize::MAX, usize::MAX) != 0 {
+                        trimmed += 1;
+                    }
+                    CloseHandle(process);
+                }
+            }
+
+            if Process32NextW(snapshot, &mut entry) == 0 {
+                break;
+            }
+        }
+    }
+
+    CloseHandle(snapshot);
+    trimmed
 }
 
 fn ps_quote(path: &Path) -> String {
@@ -1377,8 +1434,8 @@ fn install_steam_mod(close_steam: bool, allow_elevate: bool) -> Result<(), Strin
 
     if let Err(error) = result {
         if allow_elevate && unsafe { IsUserAnAdmin() } == 0 {
-            steam_mod_log("Requesting administrator permission to install the Steam mod.");
-            match unsafe { run_elevated("--steam-mod-auto") } {
+            steam_tweaks_log("Requesting administrator permission to install Steam RAM Tweaks.");
+            match unsafe { run_elevated("--steam-tweaks-auto") } {
                 Ok(()) if steam_mod_expected(&directory) => return Ok(()),
                 Ok(()) => return Err(error),
                 Err(elevation_error) => {
@@ -1423,7 +1480,7 @@ fn remove_steam_mod(close_steam: bool) -> Result<(), String> {
     }
 }
 
-fn set_steam_mod(enable: bool, close_steam: bool) -> Result<(), String> {
+fn set_steam_tweaks(enable: bool, close_steam: bool) -> Result<(), String> {
     if enable {
         install_steam_mod(close_steam, false)
     } else {
@@ -1431,91 +1488,164 @@ fn set_steam_mod(enable: bool, close_steam: bool) -> Result<(), String> {
     }
 }
 
-fn steam_mod_message(enable: bool) -> &'static str {
+fn steam_tweaks_message(enable: bool) -> &'static str {
     if enable {
-        "The Steam WebHelper mod was installed. Steam was restarted if it was running.\n\nStart a game through Steam to activate it."
+        "Steam RAM Tweaks are on.\n\nThe Steam WebHelper mod is installed and Steam + Steam WebHelper working sets are trimmed every 10 seconds while Steam is running. Steam was restarted if it was running.\n\nTurn this off if you notice stutter."
     } else {
-        "The Steam WebHelper mod was removed. Steam was restarted if it was running."
+        "Steam RAM Tweaks are off.\n\nThe Steam WebHelper mod was removed and automatic RAM trimming stopped. Steam was restarted if it was running."
     }
 }
 
-unsafe fn run_steam_mod_action(enable: bool) {
-    if !set_steam_mod_enabled(enable) {
-        show_error("Could not save the Steam WebHelper mod setting.");
-        return;
-    }
+unsafe fn run_steam_tweaks_action(enable: bool) {
     if IsUserAnAdmin() != 0 {
-        match set_steam_mod(enable, true) {
-            Ok(()) => show_info("Steam WebHelper mod", steam_mod_message(enable)),
-            Err(error) => show_error(&error),
+        if enable {
+            if !set_steam_tweaks_enabled(true) {
+                show_error("Could not save the Steam RAM Tweaks setting.");
+                return;
+            }
+            match set_steam_tweaks(true, true) {
+                Ok(()) => {
+                    STEAM_TRIM_ENABLED.store(true, Ordering::SeqCst);
+                    trim_steam_processes();
+                    show_info("Steam RAM Tweaks", steam_tweaks_message(true));
+                }
+                Err(error) => {
+                    STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
+                    show_error(&error);
+                }
+            }
+        } else {
+            if !set_steam_tweaks_enabled(false) {
+                show_error("Could not save the Steam RAM Tweaks setting.");
+                return;
+            }
+            match set_steam_tweaks(false, true) {
+                Ok(()) => {
+                    STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
+                    show_info("Steam RAM Tweaks", steam_tweaks_message(false));
+                }
+                Err(error) => {
+                    let _ = set_steam_tweaks_enabled(true);
+                    let active = steam_tweaks_active();
+                    STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
+                    show_error(&error);
+                }
+            }
         }
         return;
     }
 
     let argument = if enable {
-        "--steam-mod-on"
+        "--steam-tweaks-on"
     } else {
-        "--steam-mod-off"
+        "--steam-tweaks-off"
     };
     match run_elevated(argument) {
-        Ok(()) => {}
-        Err(error) => show_error(&error),
-    }
-}
-
-fn steam_mod_helper(enable: bool) -> i32 {
-    if !unsafe { set_steam_mod_enabled(enable) } {
-        show_error("Could not save the Steam WebHelper mod setting.");
-        return 1;
-    }
-    match set_steam_mod(enable, true) {
         Ok(()) => {
-            show_info("Steam WebHelper mod", steam_mod_message(enable));
-            0
+            let active = steam_tweaks_active();
+            STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
         }
         Err(error) => {
+            let active = steam_tweaks_active();
+            STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
             show_error(&error);
-            1
         }
     }
 }
 
-fn steam_mod_auto_helper() -> i32 {
-    if !unsafe { steam_mod_enabled() } {
+fn steam_tweaks_helper(enable: bool) -> i32 {
+    if enable {
+        if !unsafe { set_steam_tweaks_enabled(true) } {
+            show_error("Could not save the Steam RAM Tweaks setting.");
+            return 1;
+        }
+        match set_steam_tweaks(true, true) {
+            Ok(()) => {
+                unsafe {
+                    STEAM_TRIM_ENABLED.store(true, Ordering::SeqCst);
+                    trim_steam_processes();
+                }
+                show_info("Steam RAM Tweaks", steam_tweaks_message(true));
+                0
+            }
+            Err(error) => {
+                STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
+                show_error(&error);
+                1
+            }
+        }
+    } else {
+        if !unsafe { set_steam_tweaks_enabled(false) } {
+            show_error("Could not save the Steam RAM Tweaks setting.");
+            return 1;
+        }
+        match set_steam_tweaks(false, true) {
+            Ok(()) => {
+                STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
+                show_info("Steam RAM Tweaks", steam_tweaks_message(false));
+                0
+            }
+            Err(error) => {
+                let _ = unsafe { set_steam_tweaks_enabled(true) };
+                let active = unsafe { steam_tweaks_active() };
+                STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
+                show_error(&error);
+                1
+            }
+        }
+    }
+}
+
+fn steam_tweaks_auto_helper() -> i32 {
+    if !unsafe { steam_tweaks_enabled() } {
         return 0;
     }
-    match set_steam_mod(true, false) {
+    match install_steam_mod(false, false) {
         Ok(()) => {
-            steam_mod_log("Steam WebHelper mod installed automatically.");
+            steam_tweaks_log("Steam RAM Tweaks installed automatically.");
             0
         }
         Err(error) => {
-            steam_mod_log(&format!("Automatic Steam mod install failed: {error}"));
+            steam_tweaks_log(&format!(
+                "Automatic Steam RAM Tweaks install failed: {error}"
+            ));
             1
         }
     }
 }
 
 unsafe fn auto_install_steam_mod() {
-    if !steam_mod_enabled() {
+    if !steam_tweaks_enabled() {
+        STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
         return;
     }
     let Some(directory) = steam_install_dir() else {
+        STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
         return;
     };
     if steam_mod_expected(&directory) {
+        STEAM_TRIM_ENABLED.store(true, Ordering::SeqCst);
+        let trimmed = trim_steam_processes();
+        if trimmed > 0 {
+            steam_tweaks_log(&format!("Trimmed {trimmed} Steam processes."));
+        }
         return;
     }
 
-    steam_mod_log("Steam WebHelper mod is missing; installing from GitHub.");
+    steam_tweaks_log("Steam RAM Tweaks files are missing; installing from GitHub.");
     match install_steam_mod(false, true) {
         Ok(()) => {
-            steam_mod_log("Steam WebHelper mod installed.");
+            STEAM_TRIM_ENABLED.store(true, Ordering::SeqCst);
+            let trimmed = trim_steam_processes();
+            steam_tweaks_log(&format!("Steam RAM Tweaks installed; trimmed {trimmed} processes."));
             if process_running("steam.exe") {
-                steam_mod_log("Steam is running; restart Steam to activate the mod.");
+                steam_tweaks_log("Steam is running; restart Steam to activate the WebHelper mod.");
             }
         }
-        Err(error) => steam_mod_log(&format!("Automatic install failed: {error}")),
+        Err(error) => {
+            STEAM_TRIM_ENABLED.store(false, Ordering::SeqCst);
+            steam_tweaks_log(&format!("Automatic install failed: {error}"));
+        }
     }
 }
 
@@ -1560,7 +1690,7 @@ unsafe fn close_epic_launcher() {
 
 unsafe fn show_about() {
     let text = format!(
-        "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the Lower Latency and Extra RAM Tweaks menu.",
+        "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the Lower Latency and Extra RAM Tweaks menu.\nHover over a menu item for a short description.",
         APP_NAME, APP_TAGLINE, GITHUB_URL
     );
     let text_w = wide(&text);
@@ -1584,6 +1714,68 @@ unsafe fn open_github() {
         null(),
         SW_SHOWNORMAL,
     );
+}
+
+fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
+    match item {
+        MENU_TOGGLE => Some((
+            "Game mode",
+            "Stops Windows Explorer to free memory and reduce shell overhead while gaming. Press Ctrl+Alt+G again, or Ctrl+Alt+E, to restore it.",
+        )),
+        MENU_RESTORE => Some((
+            "Restore Explorer",
+            "Starts Windows Explorer again and leaves game mode immediately.",
+        )),
+        MENU_LATENCY_ENABLE => Some((
+            "0.5 ms timer",
+            "Requests Windows' finest 0.5 ms timer resolution for this session. It can improve latency but increases timer interrupts, power use, and heat.",
+        )),
+        MENU_LATENCY_DISABLE => Some((
+            "0.5 ms timer",
+            "Releases Explorer Game Mode's 0.5 ms timer request.",
+        )),
+        MENU_TIMER_STARTUP => Some((
+            "Timer at startup",
+            "Adds or removes SetTimerResolution.exe from Windows startup. When ON, the 0.504 ms timer starts every time you sign in.",
+        )),
+        MENU_STEAM_TWEAKS => Some((
+            "Steam RAM Tweaks",
+            "Installs the Steam WebHelper mod and trims Steam + Steam WebHelper working sets every 10 seconds while Steam is running. Turn it off if you notice stutter.",
+        )),
+        MENU_LATENCY_APPLY => Some((
+            "LowLatencyTweaks",
+            "Applies the reversible latency profile: registry, BCD clock settings, process priorities, svchost splitting, device tweaks, power plan, and DPC Checker.",
+        )),
+        MENU_LATENCY_RESTORE => Some((
+            "Restore previous settings",
+            "Restores every saved registry, service, process, device, and power-plan change.",
+        )),
+        MENU_POWER_ON => Some((
+            "CodyRainy LowLatency Power Plan",
+            "Imports and activates the CodyRainy LowLatency Power Plan.",
+        )),
+        MENU_POWER_OFF => Some((
+            "CodyRainy LowLatency Power Plan",
+            "Restores the power plan that was active before the CodyRainy plan was turned on.",
+        )),
+        MENU_CLOSE_EPIC => Some((
+            "Epic Games Launcher",
+            "Closes Epic Games Launcher and its helper processes. The game itself is not closed.",
+        )),
+        MENU_ABOUT => Some((
+            "About Explorer Game Mode",
+            "Shows the version, credits, and keyboard shortcuts.",
+        )),
+        MENU_GITHUB => Some((
+            "GitHub: CodyRainy",
+            "Opens the CodyRainy GitHub page in your browser.",
+        )),
+        MENU_EXIT => Some((
+            "Exit",
+            "Exits Explorer Game Mode and restores Explorer if game mode is active.",
+        )),
+        _ => None,
+    }
 }
 
 unsafe fn show_tray_menu(window: HWND) {
@@ -1618,11 +1810,11 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Timer at startup: OFF"
     });
-    let steam_active = steam_mod_active();
-    let steam_mod = wide(if steam_active {
-        "Steam WebHelper mod: ON"
+    let steam_active = steam_tweaks_active();
+    let steam_tweaks = wide(if steam_active {
+        "Steam RAM Tweaks: ON"
     } else {
-        "Steam WebHelper mod: OFF"
+        "Steam RAM Tweaks: OFF"
     });
     let apply = wide("Apply LowLatencyTweaks (admin)...");
     let close_epic = wide("Close Epic Games Launcher");
@@ -1684,8 +1876,8 @@ unsafe fn show_tray_menu(window: HWND) {
     AppendMenuW(
         submenu,
         MF_STRING | if steam_active { MF_CHECKED } else { 0 },
-        MENU_STEAM_MOD as usize,
-        steam_mod.as_ptr(),
+        MENU_STEAM_TWEAKS as usize,
+        steam_tweaks.as_ptr(),
     );
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
@@ -1750,6 +1942,7 @@ unsafe fn show_tray_menu(window: HWND) {
     let mut point: POINT = std::mem::zeroed();
     GetCursorPos(&mut point);
     SetForegroundWindow(window);
+    MENU_OPEN.store(true, Ordering::SeqCst);
     let command = TrackPopupMenu(
         menu,
         TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -1759,6 +1952,8 @@ unsafe fn show_tray_menu(window: HWND) {
         window,
         null(),
     );
+    MENU_OPEN.store(false, Ordering::SeqCst);
+    KillTimer(window, TIMER_MENU_HINT);
 
     match command as u32 {
         MENU_TOGGLE => toggle_game_mode(),
@@ -1766,7 +1961,7 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_ENABLE => enable_timer(),
         MENU_LATENCY_DISABLE => disable_timer(),
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
-        MENU_STEAM_MOD => run_steam_mod_action(!steam_mod_active()),
+        MENU_STEAM_TWEAKS => run_steam_tweaks_action(!steam_tweaks_active()),
         MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
@@ -1805,12 +2000,30 @@ unsafe extern "system" fn window_proc(
             }
             _ => DefWindowProcW(window, message, w_param, l_param),
         },
+        WM_MENUSELECT => {
+            let item = (w_param & 0xFFFF) as u32;
+            if item == 0xFFFF || menu_hint(item).is_none() {
+                KillTimer(window, TIMER_MENU_HINT);
+            } else {
+                MENU_HINT_ID.store(item, Ordering::SeqCst);
+                SetTimer(window, TIMER_MENU_HINT, 1800, None);
+            }
+            0
+        }
         WM_TIMER => {
             if w_param == TIMER_ID {
                 if GAME_MODE.load(Ordering::SeqCst) {
                     stop_explorer();
                 } else {
                     update_tray(false);
+                }
+            } else if w_param == TIMER_MENU_HINT {
+                KillTimer(window, TIMER_MENU_HINT);
+                if MENU_OPEN.load(Ordering::SeqCst) {
+                    let item = MENU_HINT_ID.load(Ordering::SeqCst);
+                    if let Some((title, message)) = menu_hint(item) {
+                        balloon(title, message);
+                    }
                 }
             }
             0
@@ -1974,9 +2187,18 @@ fn run() -> Result<(), String> {
         update_tray(true);
         show_balloon();
         SetTimer(window, TIMER_ID, 1200, None);
+        STEAM_TRIM_ENABLED.store(steam_tweaks_active(), Ordering::SeqCst);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(3));
             auto_install_steam_mod();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(STEAM_TRIM_INTERVAL_SECS));
+                let active = steam_tweaks_active();
+                STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
+                if active {
+                    trim_steam_processes();
+                }
+            }
         });
 
         let mut message: MSG = std::mem::zeroed();
@@ -2035,21 +2257,21 @@ fn main() {
     }
     if arguments
         .iter()
-        .any(|argument| argument == "--steam-mod-on")
+        .any(|argument| argument == "--steam-tweaks-on" || argument == "--steam-mod-on")
     {
-        std::process::exit(steam_mod_helper(true));
+        std::process::exit(steam_tweaks_helper(true));
     }
     if arguments
         .iter()
-        .any(|argument| argument == "--steam-mod-off")
+        .any(|argument| argument == "--steam-tweaks-off" || argument == "--steam-mod-off")
     {
-        std::process::exit(steam_mod_helper(false));
+        std::process::exit(steam_tweaks_helper(false));
     }
     if arguments
         .iter()
-        .any(|argument| argument == "--steam-mod-auto")
+        .any(|argument| argument == "--steam-tweaks-auto" || argument == "--steam-mod-auto")
     {
-        std::process::exit(steam_mod_auto_helper());
+        std::process::exit(steam_tweaks_auto_helper());
     }
 
     let result = catch_unwind(AssertUnwindSafe(run));
@@ -2064,3 +2286,4 @@ fn main() {
         _ => {}
     }
 }
+

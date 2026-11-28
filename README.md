@@ -28,7 +28,7 @@ The executable is compiled automatically on **GitHub Actions** using `windows-la
 3. Press **Ctrl+Alt+G** to stop Explorer and enter game mode.
 4. Press **Ctrl+Alt+G** again to leave game mode and restore Explorer.
 5. Press **Ctrl+Alt+E** at any time to restore Explorer immediately.
-6. **Right-click the tray icon** to open the **Lower Latency and Extra RAM Tweaks** menu.
+6. **Right-click the tray icon** to open the **Lower Latency and Extra RAM Tweaks** menu. Hover over a menu item for about two seconds to see a short description.
 
 Double-clicking the tray icon also toggles game mode.
 
@@ -41,7 +41,7 @@ Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 | **Enable 0.5 ms timer** | Requests Windows' finest timer resolution (0.5 ms) while Explorer Game Mode is running. | No |
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
-| **Steam WebHelper mod** | Automatically installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` so Steam WebHelper is parked at low priority during games. Click to install or remove it manually. | Yes for the default Steam folder |
+| **Steam RAM Tweaks** | Installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` and trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds while Steam is running. Click to turn both on or off. | Yes for the default Steam folder |
 | **Apply LowLatencyTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. | Yes |
 | **Close Epic Games Launcher** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
@@ -66,16 +66,21 @@ The app uses `powerplans\CodyRainy LowLatency Power Plan.pow` first. If no `.pow
 
 `SetTimerResolution.exe` is downloaded from the `tools` folder in this repository. The original tool and its GPL-3.0 license are credited in `tools\SetTimerResolution-SOURCE.txt`.
 
-### Steam WebHelper mod
+### Steam RAM Tweaks
 
-The **Steam WebHelper mod** is enabled by default. On startup, Explorer Game Mode checks the Steam folder and, when the two mod files are missing or outdated, downloads the unmodified NoSteamWebHelper-Reloaded 1.3 files from this repository and installs them beside `steam.exe`.
+**Steam RAM Tweaks** combines the NoSteamWebHelper-Reloaded 1.3 mod with periodic working-set trimming for the Steam client.
 
-- Installs `umpdc.dll` and `umpdc_system.dll` into the Steam folder.
-- If Steam is running, restart Steam once to activate the mod.
-- The tray item installs or removes the files manually. Removing them closes Steam first and restarts it afterward.
+- On startup, Explorer Game Mode checks the Steam folder and automatically downloads the unmodified mod files from this repository when they are missing or outdated.
+- Installs `umpdc.dll` and `umpdc_system.dll` beside `steam.exe`. Restart Steam once to activate the mod.
+- The mod parks `steamwebhelper.exe` at below-normal priority, Efficiency Mode, and very-low memory priority during games.
+- While enabled, trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds.
+- The tray item turns both parts on or off. Turning it on installs the files and starts trimming. Turning it off removes the files, stops trimming, closes Steam, and restarts it if it was running.
 - Turning the tray item off also disables the automatic install until you turn it back on.
 - Existing mismatched files are backed up as `*.explorergamemode.bak` before they are replaced.
 - NoSteamWebHelper-Reloaded is distributed under GPL-3.0. Its license and source details are in `tools\steam\LICENSE` and `tools\steam\SOURCE.txt`.
+- Activity is logged to `C:\ProgramData\CodyRainy\ExplorerGameMode\steam-tweaks.log`.
+
+Working-set trimming can cause brief page faults or hitches when Steam reloads data. Turn **Steam RAM Tweaks** off if you notice stutter.
 
 Before changing anything, the app saves the previous values under:
 
@@ -157,10 +162,10 @@ git push origin v1.1.0
 | `Restore Explorer.cmd` | Emergency Explorer recovery |
 | `.github/workflows/build.yml` | GitHub Actions build and release workflow |
 | `assets/icon.png` | README image |
-| `tools/steam` | NoSteamWebHelper-Reloaded 1.3 files, license, and source details |
+| `tools/steam` | NoSteamWebHelper-Reloaded 1.3 DLLs used by Steam RAM Tweaks, license, and source details |
 
 ## Notes
 
 Tested on 64-bit Windows 11. Use game mode only if you are comfortable temporarily losing the Windows desktop shell.
 
-The Lower Latency and Extra RAM Tweaks and the Steam WebHelper mod are optional. The game-mode hotkeys work without changing any latency settings or installing the Steam mod.
+The Lower Latency and Extra RAM Tweaks and Steam RAM Tweaks are optional. The game-mode hotkeys work without changing any latency settings or installing the Steam mod.

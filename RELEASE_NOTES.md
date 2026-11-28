@@ -1,6 +1,6 @@
 # Explorer Game Mode v1.1.0
 
-This update moves the tools to the Explorer Game Mode folder and keeps timer-resolution startup and the low-latency power plan available directly from the app.
+This update moves the tools to the Explorer Game Mode folder, keeps timer-resolution startup and the low-latency power plan available directly from the app, and adds combined Steam RAM Tweaks plus hover descriptions for every tray menu item.
 
 ## Tool folder
 
@@ -11,6 +11,8 @@ This update moves the tools to the Explorer Game Mode folder and keeps timer-res
 
 - **CodyRainy LowLatency Power Plan** is now included and can be turned on or off from the tray menu.
 - **Timer at startup** toggle runs `SetTimerResolution.exe` at **0.504 ms** every time you sign in.
+- **Steam RAM Tweaks** installs the Steam WebHelper mod and trims Steam + Steam WebHelper working sets every 10 seconds while Steam is running.
+- **Menu descriptions**: hover over any tray menu item for about two seconds to see a short explanation.
 - The timer tool now downloads automatically from the CodyRainy GitHub repository if it is missing.
 - Expanded Lower Latency and Extra RAM profile with reversible registry, service, process, and device tweaks.
 - Automatic backup and restore for every change.
@@ -24,15 +26,26 @@ The tray menu now has a **Timer at startup: ON/OFF** item.
 - If the tool is not present, the app downloads it from this repository automatically.
 - The existing **Enable 0.5 ms timer** and **Disable 0.5 ms timer** items still control the timer for the current session.
 
-## Steam WebHelper mod
+## Steam RAM Tweaks
 
-- Adds **Steam WebHelper mod: ON/OFF** to the Lower Latency and Extra RAM Tweaks menu.
+- Replaces the old **Steam WebHelper mod** item with one combined **Steam RAM Tweaks: ON/OFF** item.
 - On startup, the app checks the Steam folder and automatically downloads the unmodified NoSteamWebHelper-Reloaded 1.3 files from this repository when they are missing or outdated.
 - Installs `umpdc.dll` and `umpdc_system.dll` beside `steam.exe`. Restart Steam once to activate the mod.
-- The mod parks `steamwebhelper.exe` at below-normal priority, Efficiency Mode, very-low memory priority, and trims its working set during games.
-- Turning the tray item off disables the automatic install and removes both files. Steam is closed and restarted automatically when needed.
+- The mod parks `steamwebhelper.exe` at below-normal priority, Efficiency Mode, and very-low memory priority during games.
+- While enabled, trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds.
+- Turning the tray item on installs the files and starts trimming. Turning it off removes the files, stops trimming, closes Steam, and restarts it if it was running.
+- Turning the tray item off also disables the automatic install until you turn it back on.
 - Existing mismatched files are backed up as `*.explorergamemode.bak`.
+- Activity is logged to `C:\ProgramData\CodyRainy\ExplorerGameMode\steam-tweaks.log`.
 - NoSteamWebHelper-Reloaded is GPL-3.0; license and source details are in `tools\steam`.
+
+Working-set trimming can cause brief page faults or hitches when Steam reloads data. Turn **Steam RAM Tweaks** off if you notice stutter.
+
+## Menu descriptions
+
+- Hover over any tray menu item for about two seconds to see a short description of what it does.
+- Descriptions cover game mode, restore, timer controls, timer at startup, Steam RAM Tweaks, the latency profile, the power plan, Epic Games Launcher cleanup, About, GitHub, and Exit.
+- The description appears as a tray notification and does not change any setting.
 
 ## Epic Games Launcher cleanup
 
@@ -72,8 +85,8 @@ The recommended profile includes:
 
 ## Notes
 
-- Administrator approval is required for system-level tweaks, the timer startup entry, and installing the Steam mod into the default Program Files Steam folder.
+- Administrator approval is required for system-level tweaks, the timer startup entry, and installing the Steam RAM Tweaks DLLs into the default Program Files Steam folder.
 - `GlobalTimerResolutionRequests` requires a restart to take effect.
 - The timer tool is distributed under GPL-3.0; source and license details are in `tools\SetTimerResolution-SOURCE.txt`.
 - NoSteamWebHelper-Reloaded is distributed under GPL-3.0; source and license details are in `tools\steam\LICENSE` and `tools\steam\SOURCE.txt`.
-- A Steam update may replace the mod files. Explorer Game Mode checks again on its next startup.
+- A Steam update may replace the Steam RAM Tweaks files. Explorer Game Mode checks again on its next startup.
