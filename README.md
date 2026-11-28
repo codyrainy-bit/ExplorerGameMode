@@ -40,10 +40,10 @@ Right-click the tray icon and open **DPC Latency Tweaker**:
 |---|---|---|
 | **Enable 0.5 ms timer** | Requests Windows' finest timer resolution (0.5 ms) while Explorer Game Mode is running. | No |
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
-| **Timer at startup** | Adds or removes the `SetTimerResolution.exe` startup entry at 0.504 ms. | Yes |
+| **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
 | **Apply recommended tweaks** | Applies the reversible latency profile, process priorities, svchost grouping, device tweaks, and power plan. | Yes |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
-| **CodyRainy power plan → Turn on LowLatency Powerplan** | Imports the exact `.pow` from the `powerplans` folder (or the original tools folder), renames it to CodyRainy LowLatency Power Plan, and activates it. | Yes |
+| **CodyRainy power plan → Turn on LowLatency Powerplan** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy power plan → Turn off** | Restores the plan that was active before the toggle. | Yes |
 
 The recommended profile changes:
@@ -54,13 +54,15 @@ The recommended profile changes:
 - Games MMCSS task: priority 6, scheduling category `High`, SFIO `High`
 - `GlobalTimerResolutionRequests` = 1 (requires a restart to take effect)
 - BCD clock settings: `useplatformtick no`, `disabledynamictick yes`, `useplatformclock` removed
-- Windows process priorities (`ApplicationFrameHost`, `csrss`, `dwm`, `lsass`, `services`, `svchost`, `winlogon`, and the other entries from the original script)
+- Windows process priorities (`ApplicationFrameHost`, `csrss`, `dwm`, `lsass`, `services`, `svchost`, `winlogon`, and the other latency-related services)
 - `SvcHostSplitThresholdInKB` set to the installed RAM size
 - Selected Device Manager devices disabled (Bluetooth and Wi-Fi are never touched)
 - DPC Checker startup entry when `dpclat.exe` is present
 - Visual C++ 2015-2022 redistributable installed when missing
 
-The power plan is the same scheme imported from the original script’s `Quaked Ultimate Performance.pow`; the app only renames it. A copy is kept at `powerplans\CodyRainy LowLatency Power Plan.pow` and is used first. If no `.pow` file is found, the app downloads it from the CodyRainy GitHub repository and imports the exact plan. Windows’ High Performance scheme is only a fallback if the download also fails.
+The app uses `powerplans\CodyRainy LowLatency Power Plan.pow` first. If no `.pow` file is found, it downloads the plan from the CodyRainy GitHub repository and imports it. Windows' High Performance scheme is only a fallback if the download also fails.
+
+`SetTimerResolution.exe` is downloaded from the `tools` folder in this repository. The original tool and its GPL-3.0 license are credited in `tools\SetTimerResolution-SOURCE.txt`.
 
 Before changing anything, the app saves the previous values under:
 
@@ -124,8 +126,8 @@ The workflow in `.github/workflows/build.yml`:
 Create a release by pushing a version tag:
 
 ```bat
-git tag -a v1.1.0 -m "Explorer Game Mode v1.1.0"
-git push origin v1.1.0
+git tag -a v1.1.1 -m "Explorer Game Mode v1.1.1"
+git push origin v1.1.1
 ```
 
 ## Repository contents

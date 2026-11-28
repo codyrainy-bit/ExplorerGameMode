@@ -71,6 +71,7 @@ const REG_BACKUP: &str = "Software\\CodyRainy\\ExplorerGameMode\\LatencyBackup";
 const REG_RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TIMER_RUN_NAME: &str = "TimerResolution";
 const TIMER_TOOL: &str = "C:\\Delay Destroyer Tools\\Timer Resolution\\SetTimerResolution.exe";
+const TIMER_URL: &str = "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/SetTimerResolution.exe";
 
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
 static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -1056,13 +1057,42 @@ unsafe fn timer_startup_enabled() -> bool {
         .unwrap_or(false)
 }
 
+unsafe fn ensure_timer_tool() -> Result<(), String> {
+    if std::path::Path::new(TIMER_TOOL).exists() {
+        return Ok(());
+    }
+    let directory = std::path::Path::new(TIMER_TOOL)
+        .parent()
+        .ok_or_else(|| "The timer tool path is invalid.".to_string())?;
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
+    let script = format!(
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+         Invoke-WebRequest -Uri '{TIMER_URL}' -OutFile '{TIMER_TOOL}' -UseBasicParsing -TimeoutSec 60"
+    );
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| format!("Could not start PowerShell: {error}"))?;
+    if !status.success() || !std::path::Path::new(TIMER_TOOL).exists() {
+        return Err(
+            "Could not download SetTimerResolution.exe from GitHub. Check your internet connection and try again."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 unsafe fn set_timer_startup(enable: bool) -> Result<(), String> {
     if enable {
-        if !std::path::Path::new(TIMER_TOOL).exists() {
-            return Err(format!(
-                "SetTimerResolution.exe was not found at:\n{TIMER_TOOL}"
-            ));
-        }
+        ensure_timer_tool()?;
         let value = format!("\"{TIMER_TOOL}\" --resolution 5040 --no-console");
         if !reg_set_string(HKEY_LOCAL_MACHINE, REG_RUN, TIMER_RUN_NAME, &value) {
             return Err("Could not add the timer startup entry.".to_string());

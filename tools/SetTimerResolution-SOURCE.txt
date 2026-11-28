@@ -1,0 +1,10 @@
+﻿SetTimerResolution.exe
+======================
+
+Source: https://github.com/valleyofdoom/TimerResolution
+Release: SetTimerResolution-v1.0.0
+License: GNU General Public License v3.0
+License text: SetTimerResolution-LICENSE.txt
+
+This copy is redistributed unchanged so Explorer Game Mode and the
+CodyRainy DPC Latency Tweaker can install the timer tool automatically.

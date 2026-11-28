@@ -62,9 +62,7 @@ function Rename-LegacyPowerSchemes {
     $target = 'CodyRainy LowLatency Power Plan'
 
     foreach ($oldName in @(
-        'Quaked Ultimate Performance',
         'CodyRainy Ultimate Performance',
-        'Quaked Ultimate Performance (Imported)',
         'CodyRainy Ultimate Performance (Imported)',
         'CodyRainy LowLatency Powerplan',
         'CodyRainy LowLatency Powerplan (Imported)'
@@ -80,7 +78,7 @@ function Rename-LegacyPowerSchemes {
         }
     }
 
-    foreach ($idleName in 'Quaked Ultimate Performance Idle Off', 'CodyRainy Ultimate Performance Idle Off') {
+    foreach ($idleName in @('CodyRainy Ultimate Performance Idle Off')) {
         $idleGuid = Get-SchemeGuid $idleName
         if (-not $idleGuid) { continue }
         if ((Get-ActiveSchemeGuid) -eq $idleGuid) {
@@ -192,24 +190,13 @@ function Import-PowerScheme([string]$File, [string]$Name, [switch]$CreateIfMissi
     $guid = Get-SchemeGuid $Name
     if ($guid) { return $guid }
 
-    $legacy = Get-SchemeGuid ($Name -replace '^CodyRainy', 'Quaked')
-    if ($legacy) {
-        & powercfg /changename $legacy $Name | Out-Null
-        $script:state.Power.Renamed += [ordered]@{
-            Guid    = $legacy
-            OldName = ($Name -replace '^CodyRainy', 'Quaked')
-        }
-        Write-Log "Renamed existing power scheme to $Name ($legacy)"
-        return $legacy
-    }
-
     $folders = @()
     if ($AppDir) { $folders += (Join-Path $AppDir 'powerplans') }
     $folders += 'C:\Delay Destroyer Tools\Power Plan'
 
     $source = $null
     foreach ($folder in $folders) {
-        foreach ($candidateName in @($File, 'CodyRainy LowLatency Power Plan.pow', 'CodyRainy LowLatency Powerplan.pow', 'Quaked Ultimate Performance.pow')) {
+        foreach ($candidateName in @($File, 'CodyRainy LowLatency Power Plan.pow', 'CodyRainy LowLatency Powerplan.pow')) {
             $candidate = Join-Path $folder $candidateName
             if (Test-Path -LiteralPath $candidate) {
                 $source = $candidate
@@ -349,7 +336,7 @@ function Invoke-Apply {
     if ($powerBefore -eq (Get-SchemeGuid 'CodyRainy LowLatency Power Plan')) {
         $powerBefore = $null
     }
-    $normal = Import-PowerScheme 'Quaked Ultimate Performance.pow' 'CodyRainy LowLatency Power Plan' -CreateIfMissing
+    $normal = Import-PowerScheme 'CodyRainy LowLatency Power Plan.pow' 'CodyRainy LowLatency Power Plan' -CreateIfMissing
     if ($normal) { & powercfg /setactive $normal | Out-Null }
     Save-PowerState $powerBefore
 
@@ -495,7 +482,7 @@ try {
     switch ($Mode) {
         'Apply' { Invoke-Apply }
         'Restore' { Invoke-Restore }
-        'PowerOn' { Invoke-PowerOn 'Quaked Ultimate Performance.pow' 'CodyRainy LowLatency Power Plan' }
+        'PowerOn' { Invoke-PowerOn 'CodyRainy LowLatency Power Plan.pow' 'CodyRainy LowLatency Power Plan' }
         'PowerOff' { Invoke-PowerOff }
     }
 } catch {

@@ -1,0 +1,58 @@
+# Explorer Game Mode v1.1.1
+
+This update brings the DPC Latency Tweaker features in line with the CodyRainy batch, adds automatic timer-resolution startup, and makes the low-latency power plan available directly from the app.
+
+## Highlights
+
+- **CodyRainy LowLatency Power Plan** is now included and can be turned on or off from the tray menu.
+- **Timer at startup** toggle runs `SetTimerResolution.exe` at **0.504 ms** every time you sign in.
+- The timer tool now downloads automatically from the CodyRainy GitHub repository if it is missing.
+- Expanded DPC latency profile with reversible registry, service, process, and device tweaks.
+- Automatic backup and restore for every change.
+
+## Timer resolution at startup
+
+The tray menu now has a **Timer at startup: ON/OFF** item.
+
+- **ON** installs `SetTimerResolution.exe` to `C:\Delay Destroyer Tools\Timer Resolution`, adds it to the Windows startup entry, and starts it immediately at **0.504 ms**.
+- **OFF** removes the startup entry and stops the timer tool.
+- If the tool is not present, the app downloads it from this repository automatically.
+- The existing **Enable 0.5 ms timer** and **Disable 0.5 ms timer** items still control the timer for the current session.
+
+## CodyRainy LowLatency Power Plan
+
+- The app imports and activates the **CodyRainy LowLatency Power Plan** from the `powerplans` folder.
+- If the plan file is missing, it downloads the plan from the CodyRainy GitHub repository and imports it.
+- The tray submenu lets you turn the plan on or restore the previously active plan.
+- Windows High Performance is used only as a fallback if the plan cannot be downloaded.
+
+## DPC latency profile
+
+The recommended profile includes:
+
+- `Win32PrioritySeparation` = 42
+- `NetworkThrottlingIndex` disabled
+- `SystemResponsiveness` = 10
+- Games MMCSS task priority 6, `High` scheduling category, and `High` SFIO
+- `GlobalTimerResolutionRequests` = 1
+- BCD clock settings: `useplatformtick no`, `disabledynamictick yes`, and `useplatformclock` removed
+- Tuned Windows process priorities
+- `SvcHostSplitThresholdInKB` set from the installed RAM
+- Selected Device Manager devices disabled for lower DPC latency
+- DPC Checker startup entry when `dpclat.exe` is present
+- Visual C++ 2015-2022 redistributable installed when missing
+
+**Bluetooth and Wi-Fi are never disabled.**
+
+## Reliability and restore
+
+- Every registry value, service setting, process priority, device state, and power plan change is recorded before it is applied.
+- **Restore previous settings** puts the saved values back.
+- The batch and the app use the same paths and settings, so either can be used.
+- The batch no longer requires the timer tool to be pre-installed; it downloads the tool from GitHub when needed.
+
+## Notes
+
+- Administrator approval is required for system-level tweaks and the timer startup entry.
+- `GlobalTimerResolutionRequests` requires a restart to take effect.
+- The timer tool is distributed under GPL-3.0; source and license details are in `tools\SetTimerResolution-SOURCE.txt`.
