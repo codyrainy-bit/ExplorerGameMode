@@ -44,12 +44,12 @@ Working-set trimming can cause brief page faults or hitches when Steam reloads d
 ## Menu descriptions
 
 - Hover over any tray menu item for about two seconds to see a short description of what it does.
-- Descriptions cover game mode, restore, timer controls, timer at startup, Steam RAM Tweaks, the latency profile, the power plan, Epic Games Launcher cleanup, About, GitHub, and Exit.
+- Descriptions cover game mode, restore, timer controls, timer at startup, Steam RAM Tweaks, the latency profile, the power plan, Epic Games Launcher RAM Tweak, About, GitHub, and Exit.
 - The description appears in a small hint window next to the menu and does not change any setting.
 
-## Epic Games Launcher cleanup
+## Epic Games Launcher RAM Tweak
 
-- New **Close Epic Games Launcher** tray item closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe`.
+- New **Close Epic Game Launcher RAM Tweak** tray item closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe`.
 - Frees the launcher's RAM after Fortnite or another Epic game is already running.
 - The game itself is not closed.
 

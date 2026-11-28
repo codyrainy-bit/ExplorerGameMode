@@ -1953,8 +1953,8 @@ fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
             "Restores the power plan that was active before the CodyRainy plan was turned on.",
         )),
         MENU_CLOSE_EPIC => Some((
-            "Epic Games Launcher",
-            "Closes Epic Games Launcher and its helper processes. The game itself is not closed.",
+            "Epic Games Launcher RAM Tweak",
+            "Closes Epic Games Launcher and its helper processes to free RAM. The game itself is not closed.",
         )),
         MENU_ABOUT => Some((
             "About Explorer Game Mode",
@@ -2011,7 +2011,7 @@ unsafe fn show_tray_menu(window: HWND) {
         "Steam RAM Tweaks: OFF"
     });
     let apply = wide("Apply LowLatencyTweaks (admin)...");
-    let close_epic = wide("Close Epic Games Launcher");
+    let close_epic = wide("Close Epic Game Launcher RAM Tweak");
     let restore_latency = wide("Restore previous settings (admin)...");
     let power_label = wide("CodyRainy LowLatency Power Plan");
     let power_on = wide("Turn on");

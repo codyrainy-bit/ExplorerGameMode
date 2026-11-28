@@ -43,7 +43,7 @@ Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
 | **Steam RAM Tweaks** | Installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` and trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds while Steam is running. Click to turn both on or off. | Yes for the default Steam folder |
 | **Apply LowLatencyTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. | Yes |
-| **Close Epic Games Launcher** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
+| **Close Epic Game Launcher RAM Tweak** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
 | **CodyRainy power plan → Turn on LowLatency Powerplan** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy power plan → Turn off** | Restores the plan that was active before the toggle. | Yes |
