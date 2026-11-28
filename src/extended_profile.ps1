@@ -36,7 +36,7 @@ function Test-RegValue([string]$Path, [string]$Name) {
     } catch { return $false }
 }
 
-function Set-RegDword([string]$Path, [string]$Name, [int]$Value) {
+function Set-RegDword([string]$Path, [string]$Name, [long]$Value) {
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
     New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType DWord -Force | Out-Null
 }
@@ -306,12 +306,11 @@ function Invoke-Apply {
         Set-RegDword $path $item.Name $item.Value
     }
 
-    Write-Log 'Grouping svchost processes by installed RAM.'
+    Write-Log 'Disabling svchost service splitting.'
     try {
-        $ramKb = [int]((Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum / 1KB)
-        Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' $ramKb
+        Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' 4294967295
     } catch {
-        Add-Failure "Could not calculate installed RAM: $($_.Exception.Message)"
+        Add-Failure "Could not disable svchost service splitting: $($_.Exception.Message)"
     }
 
     Write-Log 'Disabling selected non-network devices.'
@@ -396,16 +395,16 @@ function Invoke-Restore {
     Write-Log 'Restoring process priority overrides.'
     foreach ($entry in $state.Ifeo) {
         if ($entry.Exists) {
-            Set-RegDword $entry.Path $entry.Name ([int]$entry.Value)
+            Set-RegDword $entry.Path $entry.Name ([long]$entry.Value)
         } else {
             Remove-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -ErrorAction SilentlyContinue
         }
     }
 
-    Write-Log 'Restoring svchost grouping.'
+    Write-Log 'Restoring the svchost service splitting setting.'
     $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Control'
     if ($state.SvcHost.Exists) {
-        Set-RegDword $svcKey 'SvcHostSplitThresholdInKB' ([int]$state.SvcHost.Value)
+        Set-RegDword $svcKey 'SvcHostSplitThresholdInKB' ([long]$state.SvcHost.Value)
     } else {
         Remove-ItemProperty -LiteralPath $svcKey -Name 'SvcHostSplitThresholdInKB' -ErrorAction SilentlyContinue
     }

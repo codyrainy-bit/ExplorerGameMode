@@ -940,7 +940,7 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
 unsafe fn run_latency_action(apply: bool) {
     if apply {
         let text = wide(
-            "This applies the latency registry profile, BCD clock settings, process priorities, svchost grouping, selected device changes, power plans, and the DPC Checker startup entry.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
+            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
         );
         let title = wide("DPC Latency Tweaker");
         let choice = MessageBoxW(
@@ -964,7 +964,7 @@ unsafe fn run_latency_action(apply: bool) {
             Ok(()) => show_info(
                 "DPC Latency Tweaker",
                 if apply {
-                    "Recommended latency settings applied.\n\nRestart Windows for the global timer change to take effect."
+                    "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
                 } else {
                     "Previous latency settings restored."
                 },
@@ -998,7 +998,7 @@ fn latency_helper(apply: bool) -> i32 {
             show_info(
                 "DPC Latency Tweaker",
                 if apply {
-                    "Recommended latency settings applied.\n\nRestart Windows for the global timer change to take effect."
+                    "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
                 } else {
                     "Previous latency settings restored."
                 },

@@ -48,7 +48,7 @@ The recommended profile includes:
 - `GlobalTimerResolutionRequests` = 1
 - BCD clock settings: `useplatformtick no`, `disabledynamictick yes`, and `useplatformclock` removed
 - Tuned Windows process priorities
-- `SvcHostSplitThresholdInKB` set from the installed RAM
+- `SvcHostSplitThresholdInKB` set to `0xFFFFFFFF` to disable svchost service splitting (requires a restart)
 - Selected Device Manager devices disabled for lower DPC latency
 - DPC Checker startup entry when `dpclat.exe` is present
 - Visual C++ 2015-2022 redistributable installed when missing
