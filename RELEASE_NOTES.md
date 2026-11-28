@@ -24,6 +24,16 @@ The tray menu now has a **Timer at startup: ON/OFF** item.
 - If the tool is not present, the app downloads it from this repository automatically.
 - The existing **Enable 0.5 ms timer** and **Disable 0.5 ms timer** items still control the timer for the current session.
 
+## Steam WebHelper mod
+
+- Adds **Steam WebHelper mod: ON/OFF** to the Lower Latency and Extra RAM Tweaks menu.
+- On startup, the app checks the Steam folder and automatically downloads the unmodified NoSteamWebHelper-Reloaded 1.3 files from this repository when they are missing or outdated.
+- Installs `umpdc.dll` and `umpdc_system.dll` beside `steam.exe`. Restart Steam once to activate the mod.
+- The mod parks `steamwebhelper.exe` at below-normal priority, Efficiency Mode, very-low memory priority, and trims its working set during games.
+- Turning the tray item off disables the automatic install and removes both files. Steam is closed and restarted automatically when needed.
+- Existing mismatched files are backed up as `*.explorergamemode.bak`.
+- NoSteamWebHelper-Reloaded is GPL-3.0; license and source details are in `tools\steam`.
+
 ## Epic Games Launcher cleanup
 
 - New **Close Epic Games Launcher** tray item closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe`.
@@ -62,6 +72,8 @@ The recommended profile includes:
 
 ## Notes
 
-- Administrator approval is required for system-level tweaks and the timer startup entry.
+- Administrator approval is required for system-level tweaks, the timer startup entry, and installing the Steam mod into the default Program Files Steam folder.
 - `GlobalTimerResolutionRequests` requires a restart to take effect.
 - The timer tool is distributed under GPL-3.0; source and license details are in `tools\SetTimerResolution-SOURCE.txt`.
+- NoSteamWebHelper-Reloaded is distributed under GPL-3.0; source and license details are in `tools\steam\LICENSE` and `tools\steam\SOURCE.txt`.
+- A Steam update may replace the mod files. Explorer Game Mode checks again on its next startup.

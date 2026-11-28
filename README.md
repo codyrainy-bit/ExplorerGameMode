@@ -41,6 +41,7 @@ Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 | **Enable 0.5 ms timer** | Requests Windows' finest timer resolution (0.5 ms) while Explorer Game Mode is running. | No |
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
+| **Steam WebHelper mod** | Automatically installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` so Steam WebHelper is parked at low priority during games. Click to install or remove it manually. | Yes for the default Steam folder |
 | **Apply LowLatencyTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. | Yes |
 | **Close Epic Games Launcher** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **Restore previous settings** | Restores every value saved before the first apply. | Yes |
@@ -64,6 +65,17 @@ The recommended profile changes:
 The app uses `powerplans\CodyRainy LowLatency Power Plan.pow` first. If no `.pow` file is found, it downloads the plan from the CodyRainy GitHub repository and imports it. Windows' High Performance scheme is only a fallback if the download also fails.
 
 `SetTimerResolution.exe` is downloaded from the `tools` folder in this repository. The original tool and its GPL-3.0 license are credited in `tools\SetTimerResolution-SOURCE.txt`.
+
+### Steam WebHelper mod
+
+The **Steam WebHelper mod** is enabled by default. On startup, Explorer Game Mode checks the Steam folder and, when the two mod files are missing or outdated, downloads the unmodified NoSteamWebHelper-Reloaded 1.3 files from this repository and installs them beside `steam.exe`.
+
+- Installs `umpdc.dll` and `umpdc_system.dll` into the Steam folder.
+- If Steam is running, restart Steam once to activate the mod.
+- The tray item installs or removes the files manually. Removing them closes Steam first and restarts it afterward.
+- Turning the tray item off also disables the automatic install until you turn it back on.
+- Existing mismatched files are backed up as `*.explorergamemode.bak` before they are replaced.
+- NoSteamWebHelper-Reloaded is distributed under GPL-3.0. Its license and source details are in `tools\steam\LICENSE` and `tools\steam\SOURCE.txt`.
 
 Before changing anything, the app saves the previous values under:
 
@@ -145,9 +157,10 @@ git push origin v1.1.0
 | `Restore Explorer.cmd` | Emergency Explorer recovery |
 | `.github/workflows/build.yml` | GitHub Actions build and release workflow |
 | `assets/icon.png` | README image |
+| `tools/steam` | NoSteamWebHelper-Reloaded 1.3 files, license, and source details |
 
 ## Notes
 
 Tested on 64-bit Windows 11. Use game mode only if you are comfortable temporarily losing the Windows desktop shell.
 
-The Lower Latency and Extra RAM Tweaks is optional. The game-mode hotkeys work without changing any latency settings.
+The Lower Latency and Extra RAM Tweaks and the Steam WebHelper mod are optional. The game-mode hotkeys work without changing any latency settings or installing the Steam mod.

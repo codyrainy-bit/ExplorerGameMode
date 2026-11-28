@@ -3,24 +3,24 @@
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
-    INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
+    LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-    TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
-    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
@@ -54,6 +54,7 @@ const MENU_POWER_ON: u32 = 1016;
 const MENU_POWER_OFF: u32 = 1017;
 const MENU_TIMER_STARTUP: u32 = 1018;
 const MENU_CLOSE_EPIC: u32 = 1019;
+const MENU_STEAM_MOD: u32 = 1020;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
 const APP_NAME: &str = "Explorer Game Mode";
@@ -61,8 +62,7 @@ const APP_TAGLINE: &str = "Lower Latency and Extra RAM Tweaks";
 const EXTENDED_SCRIPT: &str = include_str!("extended_profile.ps1");
 const GITHUB_URL: &str = "https://github.com/codyrainy-bit";
 
-const REG_PRIORITY_CONTROL: &str =
-    "SYSTEM\\CurrentControlSet\\Control\\PriorityControl";
+const REG_PRIORITY_CONTROL: &str = "SYSTEM\\CurrentControlSet\\Control\\PriorityControl";
 const REG_SYSTEM_PROFILE: &str =
     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile";
 const REG_GAMES_TASK: &str =
@@ -73,6 +73,13 @@ const REG_RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 const TIMER_RUN_NAME: &str = "TimerResolution";
 const TIMER_TOOL: &str = "C:\\Explorer Game Mode Tools\\Timer Resolution\\SetTimerResolution.exe";
 const TIMER_URL: &str = "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/SetTimerResolution.exe";
+const REG_SETTINGS: &str = "Software\\CodyRainy\\ExplorerGameMode";
+const STEAM_MOD_DLL_URL: &str =
+    "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/steam/umpdc.dll";
+const STEAM_MOD_SYSTEM_URL: &str =
+    "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/steam/umpdc_system.dll";
+const STEAM_MOD_DLL_SIZE: u64 = 111_616;
+const STEAM_MOD_SYSTEM_SIZE: u64 = 92_448;
 
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
 static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -205,7 +212,11 @@ unsafe fn tray_data(game_mode: bool, add_icon: bool) -> NOTIFYICONDATAW {
     data.uID = TRAY_ID;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY_CALLBACK;
-    data.hIcon = app_icon(if game_mode { IDI_WARNING } else { IDI_APPLICATION });
+    data.hIcon = app_icon(if game_mode {
+        IDI_WARNING
+    } else {
+        IDI_APPLICATION
+    });
     set_wide(
         &mut data.szTip,
         if game_mode {
@@ -487,12 +498,7 @@ unsafe fn profile_applied() -> bool {
             "SystemResponsiveness",
         ) == Some(10)
         && reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Priority") == Some(6)
-        && reg_get_string(
-            HKEY_LOCAL_MACHINE,
-            REG_GAMES_TASK,
-            "Scheduling Category",
-        )
-        .as_deref()
+        && reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Scheduling Category").as_deref()
             == Some("High")
         && reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "SFIO Priority").as_deref()
             == Some("High")
@@ -556,11 +562,7 @@ unsafe fn capture_backup() -> LatencyBackup {
         ),
         games_gpu_priority: reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "GPU Priority"),
         games_priority: reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Priority"),
-        games_scheduling: reg_get_string(
-            HKEY_LOCAL_MACHINE,
-            REG_GAMES_TASK,
-            "Scheduling Category",
-        ),
+        games_scheduling: reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Scheduling Category"),
         games_sfio: reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "SFIO Priority"),
         global_timer: reg_get_dword(
             HKEY_LOCAL_MACHINE,
@@ -573,15 +575,13 @@ unsafe fn capture_backup() -> LatencyBackup {
 unsafe fn backup_dword(key: HKEY, name: &str, value: Option<u32>) -> bool {
     let exists = value.is_some() as u32;
     let exists_name = format!("{}Exists", name);
-    key_set_dword(key, name, value.unwrap_or(0))
-        && key_set_dword(key, &exists_name, exists)
+    key_set_dword(key, name, value.unwrap_or(0)) && key_set_dword(key, &exists_name, exists)
 }
 
 unsafe fn backup_string(key: HKEY, name: &str, value: Option<&str>) -> bool {
     let exists = value.is_some() as u32;
     let exists_name = format!("{}Exists", name);
-    key_set_string(key, name, value.unwrap_or(""))
-        && key_set_dword(key, &exists_name, exists)
+    key_set_string(key, name, value.unwrap_or("")) && key_set_dword(key, &exists_name, exists)
 }
 
 unsafe fn save_backup(backup: &LatencyBackup) -> bool {
@@ -601,11 +601,7 @@ unsafe fn save_backup(backup: &LatencyBackup) -> bool {
         backup.games_scheduling.as_deref(),
     );
     ok &= backup_string(key, "GamesSfioPriority", backup.games_sfio.as_deref());
-    ok &= backup_dword(
-        key,
-        "GlobalTimerResolutionRequests",
-        backup.global_timer,
-    );
+    ok &= backup_dword(key, "GlobalTimerResolutionRequests", backup.global_timer);
     if ok {
         ok &= key_set_dword(key, "BackupValid", 1);
     }
@@ -888,7 +884,9 @@ unsafe fn run_extended_profile(mode: &str) -> Result<(), String> {
         Err("Some extended tweaks could not be applied. Run the app as administrator and try again."
             .to_string())
     } else {
-        Err(format!("Some extended tweaks could not be applied:\n\n{tail}"))
+        Err(format!(
+            "Some extended tweaks could not be applied:\n\n{tail}"
+        ))
     }
 }
 
@@ -1054,7 +1052,11 @@ fn power_helper(mode: &str) -> i32 {
 
 unsafe fn timer_startup_enabled() -> bool {
     reg_get_string(HKEY_LOCAL_MACHINE, REG_RUN, TIMER_RUN_NAME)
-        .map(|value| value.to_ascii_lowercase().contains("settimerresolution.exe"))
+        .map(|value| {
+            value
+                .to_ascii_lowercase()
+                .contains("settimerresolution.exe")
+        })
         .unwrap_or(false)
 }
 
@@ -1159,6 +1161,365 @@ fn timer_startup_helper(enable: bool) -> i32 {
     }
 }
 
+fn steam_mod_log(message: &str) {
+    let base = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("CodyRainy")
+        .join("ExplorerGameMode");
+    let _ = std::fs::create_dir_all(&base);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(base.join("steam-mod.log"))
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "[{timestamp}] {message}");
+    }
+}
+
+unsafe fn steam_install_dir() -> Option<std::path::PathBuf> {
+    let candidates = [
+        reg_get_string(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath"),
+        reg_get_string(
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\WOW6432Node\\Valve\\Steam",
+            "InstallPath",
+        ),
+        reg_get_string(HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath"),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let path = std::path::PathBuf::from(candidate.replace('/', "\\"));
+        if path.join("steam.exe").is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn steam_mod_file_matches(path: &Path, expected_size: u64) -> bool {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.len() == expected_size)
+        .unwrap_or(false)
+}
+
+fn steam_mod_expected(directory: &Path) -> bool {
+    steam_mod_file_matches(&directory.join("umpdc.dll"), STEAM_MOD_DLL_SIZE)
+        && steam_mod_file_matches(&directory.join("umpdc_system.dll"), STEAM_MOD_SYSTEM_SIZE)
+}
+
+unsafe fn steam_mod_enabled() -> bool {
+    reg_get_dword(HKEY_CURRENT_USER, REG_SETTINGS, "SteamModEnabled").unwrap_or(1) != 0
+}
+
+unsafe fn set_steam_mod_enabled(enabled: bool) -> bool {
+    let Some(key) = reg_create(HKEY_CURRENT_USER, REG_SETTINGS) else {
+        return false;
+    };
+    let result = key_set_dword(key, "SteamModEnabled", if enabled { 1 } else { 0 });
+    RegCloseKey(key);
+    result
+}
+
+unsafe fn steam_mod_active() -> bool {
+    steam_mod_enabled()
+        && steam_install_dir()
+            .map(|directory| steam_mod_expected(&directory))
+            .unwrap_or(false)
+}
+
+fn ps_quote(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "''")
+}
+
+fn download_steam_mod() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let directory = std::env::temp_dir().join("ExplorerGameModeSteamMod");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("Could not create the Steam mod download folder: {error}"))?;
+    let dll = directory.join("umpdc.dll");
+    let system = directory.join("umpdc_system.dll");
+    let _ = std::fs::remove_file(&dll);
+    let _ = std::fs::remove_file(&system);
+
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing -TimeoutSec 60; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing -TimeoutSec 60",
+        STEAM_MOD_DLL_URL,
+        ps_quote(&dll),
+        STEAM_MOD_SYSTEM_URL,
+        ps_quote(&system)
+    );
+    let status = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| {
+            format!("Could not start PowerShell to download the Steam mod: {error}")
+        })?;
+    if !status.success() {
+        return Err("Could not download the Steam mod from GitHub.".to_string());
+    }
+    if !steam_mod_file_matches(&dll, STEAM_MOD_DLL_SIZE)
+        || !steam_mod_file_matches(&system, STEAM_MOD_SYSTEM_SIZE)
+    {
+        return Err("The downloaded Steam mod files are incomplete.".to_string());
+    }
+    Ok((dll, system))
+}
+
+fn backup_steam_mod_file(directory: &Path, name: &str, expected_size: u64) {
+    let path = directory.join(name);
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return;
+    };
+    if !metadata.is_file() || metadata.len() == expected_size {
+        return;
+    }
+    let backup = directory.join(format!("{name}.explorergamemode.bak"));
+    let _ = std::fs::copy(&path, &backup);
+}
+
+fn copy_steam_mod_files(directory: &Path, dll: &Path, system: &Path) -> Result<(), String> {
+    backup_steam_mod_file(directory, "umpdc.dll", STEAM_MOD_DLL_SIZE);
+    backup_steam_mod_file(directory, "umpdc_system.dll", STEAM_MOD_SYSTEM_SIZE);
+
+    std::fs::copy(dll, directory.join("umpdc.dll")).map_err(|error| {
+        format!(
+            "Could not install umpdc.dll into {}. Close Steam and try again. ({error})",
+            directory.display()
+        )
+    })?;
+    std::fs::copy(system, directory.join("umpdc_system.dll")).map_err(|error| {
+        format!(
+            "Could not install umpdc_system.dll into {}. Close Steam and try again. ({error})",
+            directory.display()
+        )
+    })?;
+
+    if !steam_mod_expected(directory) {
+        return Err("The Steam mod files could not be verified after installation.".to_string());
+    }
+    Ok(())
+}
+
+unsafe fn close_steam_for_mod() -> Result<bool, String> {
+    let was_running = process_running("steam.exe");
+    let mut any_running = was_running;
+    for name in ["steam.exe", "steamwebhelper.exe", "GameOverlayUI.exe"] {
+        if !process_running(name) {
+            continue;
+        }
+        any_running = true;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", name])
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    if !any_running {
+        return Ok(false);
+    }
+
+    for _ in 0..30 {
+        if !process_running("steam.exe") && !process_running("steamwebhelper.exe") {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err("Steam is still running. Close Steam and try again.".to_string())
+}
+
+fn start_steam(directory: &Path) {
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(directory.join("steam.exe"))
+        .creation_flags(0x0800_0000)
+        .spawn();
+}
+
+fn install_steam_mod(close_steam: bool, allow_elevate: bool) -> Result<(), String> {
+    let directory = unsafe { steam_install_dir() }
+        .ok_or_else(|| "Could not find the Steam folder. Install Steam first.".to_string())?;
+    if steam_mod_expected(&directory) {
+        return Ok(());
+    }
+    if !close_steam
+        && unsafe { process_running("steam.exe") }
+        && (directory.join("umpdc.dll").exists() || directory.join("umpdc_system.dll").exists())
+    {
+        return Err(
+            "Steam is running. Close Steam and try again so the mod files can be replaced."
+                .to_string(),
+        );
+    }
+
+    let was_running = if close_steam {
+        unsafe { close_steam_for_mod()? }
+    } else {
+        false
+    };
+    let result = (|| {
+        let (dll, system) = download_steam_mod()?;
+        copy_steam_mod_files(&directory, &dll, &system)
+    })();
+    if was_running {
+        start_steam(&directory);
+    }
+
+    if let Err(error) = result {
+        if allow_elevate && unsafe { IsUserAnAdmin() } == 0 {
+            steam_mod_log("Requesting administrator permission to install the Steam mod.");
+            match unsafe { run_elevated("--steam-mod-auto") } {
+                Ok(()) if steam_mod_expected(&directory) => return Ok(()),
+                Ok(()) => return Err(error),
+                Err(elevation_error) => {
+                    return Err(format!("{error}\n\n{elevation_error}"));
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_steam_mod(close_steam: bool) -> Result<(), String> {
+    let directory = unsafe { steam_install_dir() }
+        .ok_or_else(|| "Could not find the Steam folder. Install Steam first.".to_string())?;
+    let was_running = if close_steam {
+        unsafe { close_steam_for_mod()? }
+    } else {
+        false
+    };
+
+    let mut errors = Vec::new();
+    for name in ["umpdc.dll", "umpdc_system.dll"] {
+        let path = directory.join(name);
+        if path.is_file() {
+            if let Err(error) = std::fs::remove_file(&path) {
+                errors.push(format!("{name}: {error}"));
+            }
+        }
+    }
+    if was_running {
+        start_steam(&directory);
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not remove the Steam mod files. Close Steam and try again.\n\n{}",
+            errors.join("\n")
+        ))
+    }
+}
+
+fn set_steam_mod(enable: bool, close_steam: bool) -> Result<(), String> {
+    if enable {
+        install_steam_mod(close_steam, false)
+    } else {
+        remove_steam_mod(close_steam)
+    }
+}
+
+fn steam_mod_message(enable: bool) -> &'static str {
+    if enable {
+        "The Steam WebHelper mod was installed. Steam was restarted if it was running.\n\nStart a game through Steam to activate it."
+    } else {
+        "The Steam WebHelper mod was removed. Steam was restarted if it was running."
+    }
+}
+
+unsafe fn run_steam_mod_action(enable: bool) {
+    if !set_steam_mod_enabled(enable) {
+        show_error("Could not save the Steam WebHelper mod setting.");
+        return;
+    }
+    if IsUserAnAdmin() != 0 {
+        match set_steam_mod(enable, true) {
+            Ok(()) => show_info("Steam WebHelper mod", steam_mod_message(enable)),
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if enable {
+        "--steam-mod-on"
+    } else {
+        "--steam-mod-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn steam_mod_helper(enable: bool) -> i32 {
+    if !unsafe { set_steam_mod_enabled(enable) } {
+        show_error("Could not save the Steam WebHelper mod setting.");
+        return 1;
+    }
+    match set_steam_mod(enable, true) {
+        Ok(()) => {
+            show_info("Steam WebHelper mod", steam_mod_message(enable));
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+fn steam_mod_auto_helper() -> i32 {
+    if !unsafe { steam_mod_enabled() } {
+        return 0;
+    }
+    match set_steam_mod(true, false) {
+        Ok(()) => {
+            steam_mod_log("Steam WebHelper mod installed automatically.");
+            0
+        }
+        Err(error) => {
+            steam_mod_log(&format!("Automatic Steam mod install failed: {error}"));
+            1
+        }
+    }
+}
+
+unsafe fn auto_install_steam_mod() {
+    if !steam_mod_enabled() {
+        return;
+    }
+    let Some(directory) = steam_install_dir() else {
+        return;
+    };
+    if steam_mod_expected(&directory) {
+        return;
+    }
+
+    steam_mod_log("Steam WebHelper mod is missing; installing from GitHub.");
+    match install_steam_mod(false, true) {
+        Ok(()) => {
+            steam_mod_log("Steam WebHelper mod installed.");
+            if process_running("steam.exe") {
+                steam_mod_log("Steam is running; restart Steam to activate the mod.");
+            }
+        }
+        Err(error) => steam_mod_log(&format!("Automatic install failed: {error}")),
+    }
+}
+
 unsafe fn close_epic_launcher() {
     let targets = [
         "EpicGamesLauncher.exe",
@@ -1258,6 +1619,12 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Timer at startup: OFF"
     });
+    let steam_active = steam_mod_active();
+    let steam_mod = wide(if steam_active {
+        "Steam WebHelper mod: ON"
+    } else {
+        "Steam WebHelper mod: OFF"
+    });
     let apply = wide("Apply LowLatencyTweaks (admin)...");
     let close_epic = wide("Close Epic Games Launcher");
     let restore_latency = wide("Restore previous settings (admin)...");
@@ -1314,6 +1681,12 @@ unsafe fn show_tray_menu(window: HWND) {
         MF_STRING | if startup_on { MF_CHECKED } else { 0 },
         MENU_TIMER_STARTUP as usize,
         timer_startup.as_ptr(),
+    );
+    AppendMenuW(
+        submenu,
+        MF_STRING | if steam_active { MF_CHECKED } else { 0 },
+        MENU_STEAM_MOD as usize,
+        steam_mod.as_ptr(),
     );
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
@@ -1394,6 +1767,7 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_ENABLE => enable_timer(),
         MENU_LATENCY_DISABLE => disable_timer(),
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
+        MENU_STEAM_MOD => run_steam_mod_action(!steam_mod_active()),
         MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
@@ -1601,6 +1975,10 @@ fn run() -> Result<(), String> {
         update_tray(true);
         show_balloon();
         SetTimer(window, TIMER_ID, 1200, None);
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            auto_install_steam_mod();
+        });
 
         let mut message: MSG = std::mem::zeroed();
         loop {
@@ -1644,11 +2022,35 @@ fn main() {
             std::process::exit(power_helper(mode));
         }
     }
-    if arguments.iter().any(|argument| argument == "--timer-startup-on") {
+    if arguments
+        .iter()
+        .any(|argument| argument == "--timer-startup-on")
+    {
         std::process::exit(timer_startup_helper(true));
     }
-    if arguments.iter().any(|argument| argument == "--timer-startup-off") {
+    if arguments
+        .iter()
+        .any(|argument| argument == "--timer-startup-off")
+    {
         std::process::exit(timer_startup_helper(false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--steam-mod-on")
+    {
+        std::process::exit(steam_mod_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--steam-mod-off")
+    {
+        std::process::exit(steam_mod_helper(false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--steam-mod-auto")
+    {
+        std::process::exit(steam_mod_auto_helper());
     }
 
     let result = catch_unwind(AssertUnwindSafe(run));
