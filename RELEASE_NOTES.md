@@ -42,8 +42,6 @@ The recommended profile includes:
 - DPC Checker startup entry when `dpclat.exe` is present
 - Visual C++ 2015-2022 redistributable installed when missing
 
-**Bluetooth and Wi-Fi are never disabled.**
-
 ## Reliability and restore
 
 - Every registry value, service setting, process priority, device state, and power plan change is recorded before it is applied.
