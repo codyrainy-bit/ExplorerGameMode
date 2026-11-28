@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
@@ -49,10 +50,14 @@ const MENU_LATENCY_APPLY: u32 = 1012;
 const MENU_LATENCY_RESTORE: u32 = 1013;
 const MENU_ABOUT: u32 = 1014;
 const MENU_GITHUB: u32 = 1015;
+const MENU_POWER_ON: u32 = 1016;
+const MENU_POWER_OFF: u32 = 1017;
+const MENU_TIMER_STARTUP: u32 = 1018;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
 const APP_NAME: &str = "Explorer Game Mode";
 const APP_TAGLINE: &str = "DPC Latency Tweaker";
+const EXTENDED_SCRIPT: &str = include_str!("extended_profile.ps1");
 const GITHUB_URL: &str = "https://github.com/codyrainy-bit";
 
 const REG_PRIORITY_CONTROL: &str =
@@ -62,7 +67,10 @@ const REG_SYSTEM_PROFILE: &str =
 const REG_GAMES_TASK: &str =
     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games";
 const REG_KERNEL: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel";
-const REG_BACKUP: &str = "Software\\codyrainy\\ExplorerGameMode\\LatencyBackup";
+const REG_BACKUP: &str = "Software\\CodyRainy\\ExplorerGameMode\\LatencyBackup";
+const REG_RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+const TIMER_RUN_NAME: &str = "TimerResolution";
+const TIMER_TOOL: &str = "C:\\Delay Destroyer Tools\\Timer Resolution\\SetTimerResolution.exe";
 
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
 static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -128,6 +136,34 @@ unsafe fn for_each_explorer(mut action: impl FnMut(u32)) {
     CloseHandle(snapshot);
 }
 
+unsafe fn process_running(name: &str) -> bool {
+    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = false;
+    if Process32FirstW(snapshot, &mut entry) != 0 {
+        loop {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|character| *character == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(name) {
+                found = true;
+                break;
+            }
+            if Process32NextW(snapshot, &mut entry) == 0 {
+                break;
+            }
+        }
+    }
+    CloseHandle(snapshot);
+    found
+}
+
 unsafe fn stop_explorer() {
     for_each_explorer(|process_id| {
         let process = OpenProcess(PROCESS_TERMINATE, 0, process_id);
@@ -171,9 +207,9 @@ unsafe fn tray_data(game_mode: bool, add_icon: bool) -> NOTIFYICONDATAW {
     set_wide(
         &mut data.szTip,
         if game_mode {
-            "Explorer Game Mode by codyrainy - ON"
+            "Explorer Game Mode - ON"
         } else {
-            "Explorer Game Mode by codyrainy - OFF"
+            "Explorer Game Mode - OFF"
         },
     );
 
@@ -270,7 +306,7 @@ unsafe fn enable_timer() {
         } else {
             query_timer_ms()
         };
-        balloon(
+        show_info(
             "DPC Latency Tweaker",
             &format!("Timer resolution is now {:.3} ms.", milliseconds),
         );
@@ -292,11 +328,17 @@ unsafe fn release_timer() {
 
 unsafe fn disable_timer() {
     release_timer();
-    balloon(
+    let current = query_timer_ms();
+    let note = if current > 0.0 && current < 0.6 {
+        "\n\nAnother timer tool is still holding a high-resolution request."
+    } else {
+        ""
+    };
+    show_info(
         "DPC Latency Tweaker",
         &format!(
-            "Timer request released. System timer: {:.3} ms.",
-            query_timer_ms()
+            "Timer request released. System timer: {:.3} ms.{}",
+            current, note
         ),
     );
 }
@@ -429,6 +471,29 @@ unsafe fn reg_get_string(root: HKEY, path: &str, name: &str) -> Option<String> {
     let value = key_get_string(key, name);
     RegCloseKey(key);
     value
+}
+
+unsafe fn profile_applied() -> bool {
+    reg_get_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_SYSTEM_PROFILE,
+        "NetworkThrottlingIndex",
+    ) == Some(0xFFFF_FFFF)
+        && reg_get_dword(
+            HKEY_LOCAL_MACHINE,
+            REG_SYSTEM_PROFILE,
+            "SystemResponsiveness",
+        ) == Some(10)
+        && reg_get_dword(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "Priority") == Some(6)
+        && reg_get_string(
+            HKEY_LOCAL_MACHINE,
+            REG_GAMES_TASK,
+            "Scheduling Category",
+        )
+        .as_deref()
+            == Some("High")
+        && reg_get_string(HKEY_LOCAL_MACHINE, REG_GAMES_TASK, "SFIO Priority").as_deref()
+            == Some("High")
 }
 
 unsafe fn reg_set_dword(root: HKEY, path: &str, name: &str, value: u32) -> bool {
@@ -602,7 +667,7 @@ unsafe fn apply_latency_settings() -> Result<(), String> {
         HKEY_LOCAL_MACHINE,
         REG_PRIORITY_CONTROL,
         "Win32PrioritySeparation",
-        40,
+        42,
     ) {
         failures.push("Win32PrioritySeparation".to_string());
     }
@@ -648,11 +713,11 @@ unsafe fn apply_latency_settings() -> Result<(), String> {
         failures.push("GlobalTimerResolutionRequests".to_string());
     }
 
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("Could not update: {}.", failures.join(", ")))
+    if !failures.is_empty() {
+        return Err(format!("Could not update: {}.", failures.join(", ")));
     }
+
+    run_extended_profile("Apply")
 }
 
 unsafe fn restore_dword(
@@ -688,8 +753,12 @@ unsafe fn restore_string(
 }
 
 unsafe fn restore_latency_settings() -> Result<(), String> {
+    let extended = run_extended_profile("Restore");
     let Some(backup) = load_backup() else {
-        return Err("No previous settings backup was found.".to_string());
+        return match extended {
+            Ok(()) => Err("No previous settings backup was found.".to_string()),
+            Err(error) => Err(format!("No previous settings backup was found.\n\n{error}")),
+        };
     };
 
     let mut failures: Vec<String> = Vec::new();
@@ -752,9 +821,14 @@ unsafe fn restore_latency_settings() -> Result<(), String> {
 
     if failures.is_empty() {
         reg_delete(HKEY_CURRENT_USER, REG_BACKUP, "BackupValid");
-        Ok(())
+        extended
     } else {
-        Err(format!("Could not restore: {}.", failures.join(", ")))
+        let mut message = format!("Could not restore: {}.", failures.join(", "));
+        if let Err(error) = extended {
+            message.push_str("\n\n");
+            message.push_str(&error);
+        }
+        Err(message)
     }
 }
 
@@ -766,6 +840,54 @@ unsafe fn current_exe_path() -> Result<String, String> {
     }
     buffer.truncate(length as usize);
     Ok(String::from_utf16_lossy(&buffer))
+}
+
+unsafe fn run_extended_profile(mode: &str) -> Result<(), String> {
+    let script_path = std::env::temp_dir().join("ExplorerGameMode-extended.ps1");
+    std::fs::write(&script_path, EXTENDED_SCRIPT)
+        .map_err(|error| format!("Could not write the extended tweak script: {error}"))?;
+
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script_path)
+        .args(["-Mode", mode]);
+    if let Ok(executable) = current_exe_path() {
+        if let Some(directory) = std::path::Path::new(&executable).parent() {
+            command.arg("-AppDir").arg(directory);
+        }
+    }
+    let status = command
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| format!("Could not run the extended tweak script: {error}"))?;
+
+    if status.success() {
+        return Ok(());
+    }
+
+    let log_path = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .map(|path| {
+            path.join("CodyRainy")
+                .join("ExplorerGameMode")
+                .join("extended.log")
+        })
+        .unwrap_or_default();
+    let tail = std::fs::read_to_string(&log_path)
+        .ok()
+        .map(|text| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(8)..].join("\n")
+        })
+        .unwrap_or_default();
+
+    if tail.is_empty() {
+        Err("Some extended tweaks could not be applied. Run the app as administrator and try again."
+            .to_string())
+    } else {
+        Err(format!("Some extended tweaks could not be applied:\n\n{tail}"))
+    }
 }
 
 unsafe fn run_elevated(argument: &str) -> Result<(), String> {
@@ -796,7 +918,7 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
         return Err("The elevated helper did not start correctly.".to_string());
     }
 
-    let wait = WaitForSingleObject(info.hProcess, 120_000);
+    let wait = WaitForSingleObject(info.hProcess, 900_000);
     let mut exit_code: u32 = 1;
     if wait == 0 {
         GetExitCodeProcess(info.hProcess, &mut exit_code);
@@ -814,6 +936,22 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
 }
 
 unsafe fn run_latency_action(apply: bool) {
+    if apply {
+        let text = wide(
+            "This applies the latency registry profile, BCD clock settings, process priorities, svchost grouping, selected device changes, power plans, and the DPC Checker startup entry.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
+        );
+        let title = wide("DPC Latency Tweaker");
+        let choice = MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        );
+        if choice != IDYES {
+            return;
+        }
+    }
+
     if IsUserAnAdmin() != 0 {
         let result = if apply {
             apply_latency_settings()
@@ -821,10 +959,10 @@ unsafe fn run_latency_action(apply: bool) {
             restore_latency_settings()
         };
         match result {
-            Ok(()) => balloon(
-                APP_NAME,
+            Ok(()) => show_info(
+                "DPC Latency Tweaker",
                 if apply {
-                    "Recommended latency settings applied. Restart Windows for the global timer change."
+                    "Recommended latency settings applied.\n\nRestart Windows for the global timer change to take effect."
                 } else {
                     "Previous latency settings restored."
                 },
@@ -840,14 +978,7 @@ unsafe fn run_latency_action(apply: bool) {
         "--restore-latency"
     };
     match run_elevated(argument) {
-        Ok(()) => balloon(
-            APP_NAME,
-            if apply {
-                "Recommended latency settings applied. Restart Windows for the global timer change."
-            } else {
-                "Previous latency settings restored."
-            },
-        ),
+        Ok(()) => {}
         Err(error) => show_error(&error),
     }
 }
@@ -861,7 +992,135 @@ fn latency_helper(apply: bool) -> i32 {
         }
     };
     match result {
-        Ok(()) => 0,
+        Ok(()) => {
+            show_info(
+                "DPC Latency Tweaker",
+                if apply {
+                    "Recommended latency settings applied.\n\nRestart Windows for the global timer change to take effect."
+                } else {
+                    "Previous latency settings restored."
+                },
+            );
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+fn power_message(mode: &str) -> &'static str {
+    match mode {
+        "PowerOn" => "CodyRainy LowLatency Power Plan is now active.",
+        "PowerOff" => "The previous power plan was restored.",
+        _ => "Power plan updated.",
+    }
+}
+
+unsafe fn run_power_action(mode: &str) {
+    if IsUserAnAdmin() != 0 {
+        match run_extended_profile(mode) {
+            Ok(()) => show_info("CodyRainy power plan", power_message(mode)),
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = match mode {
+        "PowerOn" => "--power-on",
+        _ => "--power-off",
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn power_helper(mode: &str) -> i32 {
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            show_info("CodyRainy power plan", power_message(mode));
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+unsafe fn timer_startup_enabled() -> bool {
+    reg_get_string(HKEY_LOCAL_MACHINE, REG_RUN, TIMER_RUN_NAME)
+        .map(|value| value.to_ascii_lowercase().contains("settimerresolution.exe"))
+        .unwrap_or(false)
+}
+
+unsafe fn set_timer_startup(enable: bool) -> Result<(), String> {
+    if enable {
+        if !std::path::Path::new(TIMER_TOOL).exists() {
+            return Err(format!(
+                "SetTimerResolution.exe was not found at:\n{TIMER_TOOL}"
+            ));
+        }
+        let value = format!("\"{TIMER_TOOL}\" --resolution 5040 --no-console");
+        if !reg_set_string(HKEY_LOCAL_MACHINE, REG_RUN, TIMER_RUN_NAME, &value) {
+            return Err("Could not add the timer startup entry.".to_string());
+        }
+        if !process_running("SetTimerResolution.exe") {
+            std::process::Command::new(TIMER_TOOL)
+                .args(["--resolution", "5040", "--no-console"])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .map_err(|error| format!("Could not start SetTimerResolution.exe: {error}"))?;
+        }
+    } else {
+        if timer_startup_enabled() && !reg_delete(HKEY_LOCAL_MACHINE, REG_RUN, TIMER_RUN_NAME) {
+            return Err("Could not remove the timer startup entry.".to_string());
+        }
+        if process_running("SetTimerResolution.exe") {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/IM", "SetTimerResolution.exe", "/F"])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+    Ok(())
+}
+
+fn timer_startup_message(enable: bool) -> &'static str {
+    if enable {
+        "SetTimerResolution.exe will run at startup at 0.504 ms."
+    } else {
+        "The timer startup entry was removed and SetTimerResolution.exe was stopped."
+    }
+}
+
+unsafe fn run_timer_startup_action(enable: bool) {
+    if IsUserAnAdmin() != 0 {
+        match set_timer_startup(enable) {
+            Ok(()) => show_info("Timer resolution", timer_startup_message(enable)),
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+    let argument = if enable {
+        "--timer-startup-on"
+    } else {
+        "--timer-startup-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn timer_startup_helper(enable: bool) -> i32 {
+    match unsafe { set_timer_startup(enable) } {
+        Ok(()) => {
+            show_info("Timer resolution", timer_startup_message(enable));
+            0
+        }
         Err(error) => {
             show_error(&error);
             1
@@ -871,7 +1130,7 @@ fn latency_helper(apply: bool) -> i32 {
 
 unsafe fn show_about() {
     let text = format!(
-        "{}\n{}\n\nCreated by codyrainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the DPC Latency Tweaker menu.",
+        "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the DPC Latency Tweaker menu.",
         APP_NAME, APP_TAGLINE, GITHUB_URL
     );
     let text_w = wide(&text);
@@ -908,7 +1167,7 @@ unsafe fn show_tray_menu(window: HWND) {
         return;
     }
 
-    let title = wide("Explorer Game Mode by codyrainy");
+    let title = wide("Explorer Game Mode");
     let status = wide(if GAME_MODE.load(Ordering::SeqCst) {
         "Explorer Game Mode: ON"
     } else {
@@ -923,8 +1182,17 @@ unsafe fn show_tray_menu(window: HWND) {
         "Enable 0.5 ms timer"
     });
     let timer_off = wide("Disable 0.5 ms timer");
+    let startup_on = timer_startup_enabled();
+    let timer_startup = wide(if startup_on {
+        "Timer at startup: ON"
+    } else {
+        "Timer at startup: OFF"
+    });
     let apply = wide("Apply recommended tweaks (admin)...");
     let restore_latency = wide("Restore previous settings (admin)...");
+    let power_label = wide("CodyRainy LowLatency Power Plan");
+    let power_on = wide("Turn on");
+    let power_off = wide("Turn off (restore previous)");
     let current_timer = query_timer_ms();
     let timer_status_text = if current_timer > 0.0 {
         format!("System timer: {:.3} ms", current_timer)
@@ -932,8 +1200,13 @@ unsafe fn show_tray_menu(window: HWND) {
         "System timer: unavailable".to_string()
     };
     let timer_status = wide(&timer_status_text);
+    let profile_status = wide(if profile_applied() {
+        "Recommended profile: applied"
+    } else {
+        "Recommended profile: not applied"
+    });
     let about = wide("About Explorer Game Mode");
-    let github = wide("GitHub: codyrainy-bit");
+    let github = wide("GitHub: CodyRainy");
     let exit = wide("Exit and restore Explorer");
 
     AppendMenuW(menu, MF_STRING, 0, title.as_ptr());
@@ -965,6 +1238,12 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_DISABLE as usize,
         timer_off.as_ptr(),
     );
+    AppendMenuW(
+        submenu,
+        MF_STRING | if startup_on { MF_CHECKED } else { 0 },
+        MENU_TIMER_STARTUP as usize,
+        timer_startup.as_ptr(),
+    );
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
         submenu,
@@ -978,7 +1257,32 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_RESTORE as usize,
         restore_latency.as_ptr(),
     );
+
+    let power_menu = CreatePopupMenu();
+    if !power_menu.is_null() {
+        AppendMenuW(
+            power_menu,
+            MF_STRING,
+            MENU_POWER_ON as usize,
+            power_on.as_ptr(),
+        );
+        AppendMenuW(power_menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(
+            power_menu,
+            MF_STRING,
+            MENU_POWER_OFF as usize,
+            power_off.as_ptr(),
+        );
+        AppendMenuW(submenu, MF_POPUP, power_menu as usize, power_label.as_ptr());
+    }
+
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        submenu,
+        MF_STRING | MF_DISABLED | MF_GRAYED,
+        0,
+        profile_status.as_ptr(),
+    );
     AppendMenuW(
         submenu,
         MF_STRING | MF_DISABLED | MF_GRAYED,
@@ -1011,11 +1315,14 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_RESTORE => restore_game_mode(),
         MENU_LATENCY_ENABLE => enable_timer(),
         MENU_LATENCY_DISABLE => disable_timer(),
+        MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
             release_timer();
             run_latency_action(false);
         }
+        MENU_POWER_ON => run_power_action("PowerOn"),
+        MENU_POWER_OFF => run_power_action("PowerOff"),
         MENU_ABOUT => show_about(),
         MENU_GITHUB => open_github(),
         MENU_EXIT => {
@@ -1116,6 +1423,19 @@ fn show_error(message: &str) {
             text.as_ptr(),
             title.as_ptr(),
             MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+fn show_info(title: &str, message: &str) {
+    unsafe {
+        let text = wide(message);
+        let title_w = wide(title);
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
         );
     }
 }
@@ -1239,6 +1559,17 @@ fn main() {
         .any(|argument| argument == "--restore-latency")
     {
         std::process::exit(latency_helper(false));
+    }
+    for (flag, mode) in [("--power-on", "PowerOn"), ("--power-off", "PowerOff")] {
+        if arguments.iter().any(|argument| argument == flag) {
+            std::process::exit(power_helper(mode));
+        }
+    }
+    if arguments.iter().any(|argument| argument == "--timer-startup-on") {
+        std::process::exit(timer_startup_helper(true));
+    }
+    if arguments.iter().any(|argument| argument == "--timer-startup-off") {
+        std::process::exit(timer_startup_helper(false));
     }
 
     let result = catch_unwind(AssertUnwindSafe(run));

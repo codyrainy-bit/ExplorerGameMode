@@ -13,11 +13,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "codyrainy"
+            VALUE "CompanyName", "CodyRainy"
             VALUE "FileDescription", "Explorer Game Mode - DPC Latency Tweaker"
             VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "ExplorerGameMode"
-            VALUE "LegalCopyright", "Copyright (c) codyrainy"
+            VALUE "LegalCopyright", "Copyright (c) CodyRainy"
             VALUE "OriginalFilename", "ExplorerGameMode.exe"
             VALUE "ProductName", "Explorer Game Mode"
             VALUE "ProductVersion", "1.1.0.0"
