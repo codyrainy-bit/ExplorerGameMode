@@ -57,7 +57,7 @@ const MENU_CLOSE_EPIC: u32 = 1019;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 
 const APP_NAME: &str = "Explorer Game Mode";
-const APP_TAGLINE: &str = "DPC Latency Tweaker";
+const APP_TAGLINE: &str = "Lower Latency and Extra RAM Tweaks";
 const EXTENDED_SCRIPT: &str = include_str!("extended_profile.ps1");
 const GITHUB_URL: &str = "https://github.com/codyrainy-bit";
 
@@ -253,7 +253,7 @@ unsafe fn balloon(title: &str, message: &str) {
 unsafe fn show_balloon() {
     balloon(
         APP_NAME,
-        "Right-click the tray icon for DPC Latency Tweaker. Ctrl+Alt+G toggles game mode.",
+        "Right-click the tray icon for Lower Latency and Extra RAM Tweaks. Ctrl+Alt+G toggles game mode.",
     );
 }
 
@@ -309,7 +309,7 @@ unsafe fn enable_timer() {
             query_timer_ms()
         };
         show_info(
-            "DPC Latency Tweaker",
+            "Lower Latency and Extra RAM Tweaks",
             &format!("Timer resolution is now {:.3} ms.", milliseconds),
         );
     } else {
@@ -337,7 +337,7 @@ unsafe fn disable_timer() {
         ""
     };
     show_info(
-        "DPC Latency Tweaker",
+        "Lower Latency and Extra RAM Tweaks",
         &format!(
             "Timer request released. System timer: {:.3} ms.{}",
             current, note
@@ -942,7 +942,7 @@ unsafe fn run_latency_action(apply: bool) {
         let text = wide(
             "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
         );
-        let title = wide("DPC Latency Tweaker");
+        let title = wide("Lower Latency and Extra RAM Tweaks");
         let choice = MessageBoxW(
             null_mut(),
             text.as_ptr(),
@@ -962,7 +962,7 @@ unsafe fn run_latency_action(apply: bool) {
         };
         match result {
             Ok(()) => show_info(
-                "DPC Latency Tweaker",
+                "Lower Latency and Extra RAM Tweaks",
                 if apply {
                     "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
                 } else {
@@ -996,7 +996,7 @@ fn latency_helper(apply: bool) -> i32 {
     match result {
         Ok(()) => {
             show_info(
-                "DPC Latency Tweaker",
+                "Lower Latency and Extra RAM Tweaks",
                 if apply {
                     "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
                 } else {
@@ -1200,7 +1200,7 @@ unsafe fn close_epic_launcher() {
 
 unsafe fn show_about() {
     let text = format!(
-        "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the DPC Latency Tweaker menu.",
+        "{}\n{}\n\nCreated by CodyRainy\n{}\n\nCtrl+Alt+G  Toggle game mode\nCtrl+Alt+E  Restore Explorer\n\nRight-click the tray icon for the Lower Latency and Extra RAM Tweaks menu.",
         APP_NAME, APP_TAGLINE, GITHUB_URL
     );
     let text_w = wide(&text);
@@ -1245,7 +1245,7 @@ unsafe fn show_tray_menu(window: HWND) {
     });
     let toggle = wide("Toggle game mode (Ctrl+Alt+G)");
     let restore = wide("Restore Explorer (Ctrl+Alt+E)");
-    let latency = wide("DPC Latency Tweaker");
+    let latency = wide("Lower Latency and Extra RAM Tweaks");
     let timer_on = wide(if TIMER_ENABLED.load(Ordering::SeqCst) {
         "0.5 ms timer: ON"
     } else {

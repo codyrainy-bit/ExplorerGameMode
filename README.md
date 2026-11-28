@@ -4,7 +4,7 @@
 
 # Explorer Game Mode
 
-**with DPC Latency Tweaker**
+**with Lower Latency and Extra RAM Tweaks**
 
 A small native Windows utility that lets you stop Windows Explorer manually while gaming, restore it instantly, and tune Windows timer latency from the system tray.
 
@@ -28,13 +28,13 @@ The executable is compiled automatically on **GitHub Actions** using `windows-la
 3. Press **Ctrl+Alt+G** to stop Explorer and enter game mode.
 4. Press **Ctrl+Alt+G** again to leave game mode and restore Explorer.
 5. Press **Ctrl+Alt+E** at any time to restore Explorer immediately.
-6. **Right-click the tray icon** to open the **DPC Latency Tweaker** menu.
+6. **Right-click the tray icon** to open the **Lower Latency and Extra RAM Tweaks** menu.
 
 Double-clicking the tray icon also toggles game mode.
 
-## DPC Latency Tweaker
+## Lower Latency and Extra RAM Tweaks
 
-Right-click the tray icon and open **DPC Latency Tweaker**:
+Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 
 | Option | What it does | Administrator |
 |---|---|---|
@@ -150,4 +150,4 @@ git push origin v1.1.0
 
 Tested on 64-bit Windows 11. Use game mode only if you are comfortable temporarily losing the Windows desktop shell.
 
-The DPC Latency Tweaker is optional. The game-mode hotkeys work without changing any latency settings.
+The Lower Latency and Extra RAM Tweaks is optional. The game-mode hotkeys work without changing any latency settings.

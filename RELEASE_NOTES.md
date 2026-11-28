@@ -12,7 +12,7 @@ This update moves the tools to the Explorer Game Mode folder and keeps timer-res
 - **CodyRainy LowLatency Power Plan** is now included and can be turned on or off from the tray menu.
 - **Timer at startup** toggle runs `SetTimerResolution.exe` at **0.504 ms** every time you sign in.
 - The timer tool now downloads automatically from the CodyRainy GitHub repository if it is missing.
-- Expanded DPC latency profile with reversible registry, service, process, and device tweaks.
+- Expanded Lower Latency and Extra RAM profile with reversible registry, service, process, and device tweaks.
 - Automatic backup and restore for every change.
 
 ## Timer resolution at startup
@@ -37,7 +37,7 @@ The tray menu now has a **Timer at startup: ON/OFF** item.
 - The tray submenu lets you turn the plan on or restore the previously active plan.
 - Windows High Performance is used only as a fallback if the plan cannot be downloaded.
 
-## DPC latency profile
+## Lower Latency and Extra RAM profile
 
 The recommended profile includes:
 
