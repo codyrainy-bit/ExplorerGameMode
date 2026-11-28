@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="Explorer Game Mode controller icon">
+  <img src="assets/icon.png" width="256" alt="Explorer Game Mode controller icon">
 </p>
 
 # Explorer Game Mode
