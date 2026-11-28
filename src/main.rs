@@ -1226,10 +1226,9 @@ unsafe fn set_steam_mod_enabled(enabled: bool) -> bool {
 }
 
 unsafe fn steam_mod_active() -> bool {
-    steam_mod_enabled()
-        && steam_install_dir()
-            .map(|directory| steam_mod_expected(&directory))
-            .unwrap_or(false)
+    steam_install_dir()
+        .map(|directory| steam_mod_expected(&directory))
+        .unwrap_or(false)
 }
 
 fn ps_quote(path: &Path) -> String {
