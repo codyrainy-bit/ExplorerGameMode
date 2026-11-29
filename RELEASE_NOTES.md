@@ -1,26 +1,30 @@
-# Explorer Game Mode v1.1.1
+# Explorer Game Mode v1.1.2
 
-This update adds an optional Edge WebView2 removal step for extra RAM savings, a one-click Xbox/Minecraft sign-in repair, and a progress window for the long-running tweak operations. It also adds a cleanup option for the Xbox background helper.
+This update makes **Apply LowLatency/RAMTweaks** install StartAllBack automatically, adds optional Text Input/Search UI RAM savings with a one-click search repair, and keeps installer output hidden in the app's status window.
 
-## Lower Latency and Extra RAM Tweaks
+## StartAllBack taskbar
 
-- **Apply LowLatency/RAMTweaks** now asks whether to disable Microsoft Edge WebView2. This is recommended for maximum RAM savings, but it can break Xbox and Minecraft sign-in, the Xbox app, and other WebView2-based apps until it is restored.
-- **Restore previous settings** re-enables Edge WebView2 along with the rest of the saved profile.
-- **Repair Xbox/Minecraft Sign-In** restores the services Xbox and the Microsoft Store need, restores or reinstalls Edge WebView2, and re-registers the Xbox, Gaming Services, Store, and Minecraft packages.
-- Protected services that cannot be changed while Windows is running are recorded and reported as requiring a restart.
+- **Apply LowLatency/RAMTweaks** now installs StartAllBack after the tweaks succeed.
+- StartAllBack is a faster, cleaner taskbar with the classic Windows look. It is lighter than the Windows 11 taskbar, so it uses less RAM and keeps the desktop feeling snappy.
+- The patched installer is downloaded and run with a hidden PowerShell window; progress appears in the app's status window.
+- A successful install restarts File Explorer automatically.
+- The old official StartAllBack menu item was removed. The Apply flow is now the single place that installs it.
 
-## Progress window
+## Text Input + Search UI
 
-**Apply LowLatency/RAMTweaks**, **Restore previous settings**, and **Repair Xbox/Minecraft Sign-In** now show a small progress window with the current step and a percentage. It closes automatically and then shows the result.
+- New **Text Input + Search UI** toggle disables the Text Input Management Service and renames `TextInputHost.exe` and `SearchHost.exe` to save RAM, typically 150-200 MB.
+- This breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Start-menu search still works.
+- Apply now asks whether to disable it alongside Edge WebView2.
+- **Restore previous settings** brings it back, and the toggle can be turned on directly from the menu.
+- New **Repair Windows Search** restores the Search UI, enables and starts the Windows Search service, resets a damaged search index, restarts the Search processes, and reloads the taskbar.
 
-## Xbox background helper
+## Hover hints
 
-- New **Close Xbox Background Helper** toggle under **Lower Latency and Extra RAM Tweaks**.
-- Closes `XboxPcAppFT.exe` about 20 seconds after the Xbox app and its tray icon have fully exited.
-- The Xbox tray icon is left alone while Xbox is running. The helper is required by the tray, so removing it while Xbox is open would crash the app.
+- The Apply hint now explains the StartAllBack install and its benefits.
+- New hints describe **Text Input + Search UI** and **Repair Windows Search**.
 
 ## Notes
 
-- Apply, Restore, and Repair require administrator rights.
-- A restart may be required after repairing protected Xbox services.
+- Apply, Restore, Repair, and the new toggles require administrator rights.
+- A restart may be required for some changes.
 - The normal game-mode hotkeys do not require administrator rights.

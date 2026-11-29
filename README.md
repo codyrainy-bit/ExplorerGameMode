@@ -42,10 +42,12 @@ Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
 | **Steam RAM Tweaks** | Installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` and trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds while Steam is running. Click to turn both on or off. | Yes for the default Steam folder |
-| **Apply LowLatency/RAMTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. Asks whether to disable Edge WebView2 for extra RAM. After a successful apply, it also runs `Run-Installer.ps1` from the app folder or project root, with the PowerShell window hidden and its messages shown in the app status window. The script installs **StartAllBack**, a faster, cleaner taskbar with the classic Windows look that is lighter than the Windows 11 taskbar and uses less RAM. A successful StartAllBack installation restarts File Explorer. | Yes |
-| **Restore previous settings** | Restores every value saved before the first apply, including Edge WebView2. | Yes |
+| **Apply LowLatency/RAMTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. Asks whether to disable Edge WebView2 and whether to disable the Text Input Service plus taskbar search UI for extra RAM. After a successful apply, it also runs `Run-Installer.ps1` from the app folder or project root, with the PowerShell window hidden and its messages shown in the app status window. The script installs **StartAllBack**, a faster, cleaner taskbar with the classic Windows look that is lighter than the Windows 11 taskbar and uses less RAM. A successful StartAllBack installation restarts File Explorer. | Yes |
+| **Restore previous settings** | Restores every value saved before the first apply, including Edge WebView2 and the Text Input Service plus taskbar search UI. | Yes |
 | **Repair Xbox/Minecraft Sign-In** | Re-enables the Xbox and Store services, restores or reinstalls Edge WebView2, and re-registers the Xbox, Gaming Services, Store, and Minecraft packages. A restart may be required. | Yes |
+| **Repair Windows Search** | Restores the taskbar Search UI, enables and starts the Windows Search service, resets a damaged search index, restarts the Search processes, and reloads the taskbar. | Yes |
 | **Close Xbox Background Helper** | Closes `XboxPcAppFT.exe` after the Xbox app and its tray icon have fully exited. The tray icon is left alone while Xbox is running. | No |
+| **Text Input + Search UI** | Toggles the Text Input Management Service and the taskbar Search UI by renaming `TextInputHost.exe` and `SearchHost.exe`. Turning it off saves RAM, typically 150-200 MB, but breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Start-menu search still works. | Yes |
 | **Close Epic Game Launcher RAM Tweak** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **CodyRainy LowLatency Power Plan → Turn on** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy LowLatency Power Plan → Turn off (restore previous)** | Restores the plan that was active before the toggle. | Yes |
@@ -75,6 +77,12 @@ When you choose **Apply LowLatency/RAMTweaks**, the app asks whether to disable 
 - **Restore previous settings** re-enables WebView2.
 - **Repair Xbox/Minecraft Sign-In** restores or reinstalls WebView2 and re-registers the Xbox packages.
 
+### Text Input + Search UI
+
+**Text Input + Search UI** turns off the Text Input Management Service and renames `TextInputHost.exe` and `SearchHost.exe`. This typically saves 150-200 MB of RAM, mostly from `SearchHost.exe`. It breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Start-menu search still works.
+
+**Apply LowLatency/RAMTweaks** asks about this alongside Edge WebView2. **Restore previous settings** also restores it. To turn it back on directly, use **Text Input + Search UI** in the menu. If the taskbar search box still does not work, use **Repair Windows Search**.
+
 ### Xbox/Minecraft sign-in repair
 
 **Repair Xbox/Minecraft Sign-In** restores the services Xbox and the Microsoft Store need, including AppX deployment, Gaming Services, capability access, and install services. It restores or reinstalls Edge WebView2 and re-registers the Xbox, Gaming Services, Store, and Minecraft packages.
@@ -83,7 +91,7 @@ Some protected services cannot be changed while Windows is running. When that ha
 
 ### Progress window
 
-**Apply LowLatency/RAMTweaks**, **Restore previous settings**, and **Repair Xbox/Minecraft Sign-In** show a small progress window with the current step and a percentage. It closes automatically when the operation finishes and then shows the result.
+**Apply LowLatency/RAMTweaks**, **Restore previous settings**, **Repair Xbox/Minecraft Sign-In**, and **Repair Windows Search** show a small progress window with the current step and a percentage. It closes automatically when the operation finishes and then shows the result.
 
 ### Steam RAM Tweaks
 
@@ -112,7 +120,7 @@ C:\ProgramData\CodyRainy\ExplorerGameMode\extended-state.json
 > Timer resolution is not the same as input-to-display latency. It can help timer-sensitive games, frame limiters, emulators, and audio scheduling, but it will not reduce GPU render time or network ping. A 0.5 ms timer also increases timer interrupts, power use, and heat. Use it while gaming rather than all day.
 
 > [!IMPORTANT]
-> **Apply LowLatency/RAMTweaks**, **Restore previous settings**, and **Repair Xbox/Minecraft Sign-In** need administrator permission. Windows shows a UAC prompt. The normal game-mode hotkeys do not require administrator rights.
+> **Apply LowLatency/RAMTweaks**, **Restore previous settings**, **Repair Xbox/Minecraft Sign-In**, **Repair Windows Search**, and **Text Input + Search UI** need administrator permission. Windows shows a UAC prompt. The normal game-mode hotkeys do not require administrator rights.
 
 ## Emergency recovery
 
@@ -163,8 +171,8 @@ The workflow in `.github/workflows/build.yml`:
 Create a release by pushing a version tag:
 
 ```bat
-git tag -a v1.1.1 -m "Explorer Game Mode v1.1.1"
-git push origin v1.1.1
+git tag -a v1.1.2 -m "Explorer Game Mode v1.1.2"
+git push origin v1.1.2
 ```
 
 ## Repository contents
@@ -172,7 +180,7 @@ git push origin v1.1.1
 | File | Purpose |
 |---|---|
 | `src/main.rs` | Native Rust application, tray menu, game mode, and latency tweaker |
-| `src/extended_profile.ps1` | Embedded PowerShell helper for Apply, Restore, WebView2, Xbox repair, and the power plan |
+| `src/extended_profile.ps1` | Embedded PowerShell helper for Apply, Restore, WebView2, Text Input/Search UI, Xbox repair, Windows Search repair, and the power plan |
 | `Cargo.toml` / `Cargo.lock` | Rust package and reproducible dependencies |
 | `build.rs` | Embeds the icon and version resource at link time |
 | `game_mode_icon.ico` | Application icon |
