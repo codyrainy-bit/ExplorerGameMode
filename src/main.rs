@@ -6,14 +6,19 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
     LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    DrawTextW, GetDC, GetStockObject, InvalidateRect, ReleaseDC, SelectObject, UpdateWindow,
-    COLOR_BTNFACE, DEFAULT_GUI_FONT, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, HBRUSH,
+    BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect,
+    GetDC, GetStockObject, GetSysColorBrush, InvalidateRect, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, UpdateWindow, COLOR_3DSHADOW, COLOR_BTNFACE,
+    COLOR_WINDOW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_WORDBREAK, HBRUSH, PAINTSTRUCT, TRANSPARENT,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -60,8 +65,14 @@ const MENU_POWER_OFF: u32 = 1017;
 const MENU_TIMER_STARTUP: u32 = 1018;
 const MENU_CLOSE_EPIC: u32 = 1019;
 const MENU_STEAM_TWEAKS: u32 = 1020;
+const MENU_REPAIR_XBOX: u32 = 1021;
+const MENU_XBOX_HELPER: u32 = 1022;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 const HINT_CLASS_NAME: &str = "ExplorerGameModeHintWindow";
+const STATUS_CLASS_NAME: &str = "ExplorerGameModeStatusWindow";
+const STATUS_WIDTH: i32 = 480;
+const STATUS_HEIGHT: i32 = 200;
+const WM_APP_PROGRESS: u32 = WM_APP + 20;
 const HINT_STATIC_ID: usize = 1;
 const HINT_WIDTH: i32 = 380;
 const HINT_PADDING: i32 = 10;
@@ -95,6 +106,10 @@ const STEAM_TRIM_INTERVAL_SECS: u64 = 10;
 static GAME_MODE: AtomicBool = AtomicBool::new(false);
 static TIMER_ENABLED: AtomicBool = AtomicBool::new(false);
 static STEAM_TRIM_ENABLED: AtomicBool = AtomicBool::new(false);
+static STATUS_ACTIVE: AtomicBool = AtomicBool::new(false);
+static STATUS_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static STATUS_HEADING: OnceLock<Mutex<String>> = OnceLock::new();
+static OPERATION_PROGRESS: OnceLock<Mutex<(u32, String)>> = OnceLock::new();
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static MENU_HINT_ID: AtomicU32 = AtomicU32::new(0);
 static MENU_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -188,6 +203,39 @@ unsafe fn process_running(name: &str) -> bool {
     }
     CloseHandle(snapshot);
     found
+}
+
+unsafe fn terminate_processes(name: &str) -> usize {
+    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snapshot == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut terminated = 0;
+    if Process32FirstW(snapshot, &mut entry) != 0 {
+        loop {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|character| *character == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(name) {
+                let process = OpenProcess(PROCESS_TERMINATE, 0, entry.th32ProcessID);
+                if !process.is_null() {
+                    if TerminateProcess(process, 1) != 0 {
+                        terminated += 1;
+                    }
+                    CloseHandle(process);
+                }
+            }
+            if Process32NextW(snapshot, &mut entry) == 0 {
+                break;
+            }
+        }
+    }
+    CloseHandle(snapshot);
+    terminated
 }
 
 unsafe fn stop_explorer() {
@@ -666,7 +714,7 @@ unsafe fn load_backup() -> Option<LatencyBackup> {
     Some(backup)
 }
 
-unsafe fn apply_latency_settings() -> Result<(), String> {
+unsafe fn apply_latency_settings(remove_webview2: bool) -> Result<(), String> {
     if load_backup().is_none() {
         let backup = capture_backup();
         if !save_backup(&backup) {
@@ -732,7 +780,11 @@ unsafe fn apply_latency_settings() -> Result<(), String> {
         return Err(format!("Could not update: {}.", failures.join(", ")));
     }
 
-    run_extended_profile("Apply")
+    if remove_webview2 {
+        run_extended_profile_with_args("Apply", &["-RemoveWebView2"])
+    } else {
+        run_extended_profile("Apply")
+    }
 }
 
 unsafe fn restore_dword(
@@ -858,6 +910,13 @@ unsafe fn current_exe_path() -> Result<String, String> {
 }
 
 unsafe fn run_extended_profile(mode: &str) -> Result<(), String> {
+    run_extended_profile_with_args(mode, &[])
+}
+
+unsafe fn run_extended_profile_with_args(
+    mode: &str,
+    extra_args: &[&str],
+) -> Result<(), String> {
     let script_path = std::env::temp_dir().join("ExplorerGameMode-extended.ps1");
     std::fs::write(&script_path, EXTENDED_SCRIPT)
         .map_err(|error| format!("Could not write the extended tweak script: {error}"))?;
@@ -867,15 +926,44 @@ unsafe fn run_extended_profile(mode: &str) -> Result<(), String> {
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script_path)
         .args(["-Mode", mode]);
+    for argument in extra_args {
+        command.arg(argument);
+    }
     if let Ok(executable) = current_exe_path() {
         if let Some(directory) = std::path::Path::new(&executable).parent() {
             command.arg("-AppDir").arg(directory);
         }
     }
-    let status = command
+    let mut child = command
         .creation_flags(0x0800_0000)
-        .status()
+        .spawn()
         .map_err(|error| format!("Could not run the extended tweak script: {error}"))?;
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if STATUS_ACTIVE.load(Ordering::SeqCst) {
+                    read_operation_progress();
+                }
+                if started.elapsed() >= Duration::from_secs(120) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(
+                        "The extended tweak script did not finish within 2 minutes. Check the log and try again."
+                            .to_string(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not wait for the extended tweak script: {error}"
+                ))
+            }
+        }
+    };
 
     if status.success() {
         return Ok(());
@@ -935,14 +1023,30 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
         return Err("The elevated helper did not start correctly.".to_string());
     }
 
-    let wait = WaitForSingleObject(info.hProcess, 900_000);
+    let started = Instant::now();
     let mut exit_code: u32 = 1;
-    if wait == 0 {
-        GetExitCodeProcess(info.hProcess, &mut exit_code);
+    let mut finished = false;
+    loop {
+        let wait = WaitForSingleObject(info.hProcess, 200);
+        if wait == 0 {
+            GetExitCodeProcess(info.hProcess, &mut exit_code);
+            finished = true;
+            break;
+        }
+        if wait == 258 {
+            if STATUS_ACTIVE.load(Ordering::SeqCst) {
+                read_operation_progress();
+            }
+            if started.elapsed() >= Duration::from_secs(180) {
+                break;
+            }
+            continue;
+        }
+        break;
     }
     CloseHandle(info.hProcess);
 
-    if wait != 0 {
+    if !finished {
         return Err("The elevated helper did not finish in time.".to_string());
     }
     if exit_code == 0 {
@@ -952,10 +1056,35 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
     }
 }
 
+unsafe fn ask_remove_webview2() -> bool {
+    let text = wide(
+        "Remove/disable Microsoft Edge WebView2?\n\nRecommended for maximum RAM savings. WebView2 is a Chromium runtime used by many apps and can keep a lot of RAM in use.\n\nWarning: This will break Xbox and Minecraft sign-in, the Xbox app, and other apps that use WebView2 until it is repaired. You can use 'Repair Xbox/Minecraft Sign-In' in this menu afterward.\n\nRemove/disable WebView2?",
+    );
+    let title = wide("LowLatency/RAMTweaks");
+    MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+
+fn latency_message(apply: bool, remove_webview2: bool) -> &'static str {
+    if apply {
+        if remove_webview2 {
+            "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nRestart Windows for the global timer change to take effect."
+        } else {
+            "LowLatency/RAMTweaks applied.\n\nRestart Windows for the global timer change to take effect."
+        }
+    } else {
+        "Previous latency settings restored."
+    }
+}
+
 unsafe fn run_latency_action(apply: bool) {
     if apply {
         let text = wide(
-            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
+            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nYou will be asked whether to remove Edge WebView2 for extra RAM savings.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
         );
         let title = wide("Lower Latency and Extra RAM Tweaks");
         let choice = MessageBoxW(
@@ -969,41 +1098,103 @@ unsafe fn run_latency_action(apply: bool) {
         }
     }
 
-    if IsUserAnAdmin() != 0 {
-        let result = if apply {
-            apply_latency_settings()
-        } else {
-            restore_latency_settings()
-        };
-        match result {
-            Ok(()) => show_info(
-                "Lower Latency and Extra RAM Tweaks",
-                if apply {
-                    "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
-                } else {
-                    "Previous latency settings restored."
-                },
-            ),
-            Err(error) => show_error(&error),
-        }
+    let remove_webview2 = apply && ask_remove_webview2();
+
+    if STATUS_ACTIVE.swap(true, Ordering::SeqCst) {
+        show_info(
+            "LowLatency/RAMTweaks",
+            "Another tweak operation is already running. Wait for it to finish before starting another one.",
+        );
         return;
     }
 
+    let admin = IsUserAnAdmin() != 0;
+    let heading = if apply {
+        "Apply LowLatency/RAMTweaks"
+    } else {
+        "Restore LowLatency/RAMTweaks"
+    };
+    let initial = if apply {
+        "Starting LowLatency/RAMTweaks..."
+    } else {
+        "Restoring previous settings..."
+    };
+    open_operation_status(heading, initial);
+
     let argument = if apply {
-        "--apply-latency"
+        if remove_webview2 {
+            "--apply-latency-remove-webview2"
+        } else {
+            "--apply-latency"
+        }
     } else {
         "--restore-latency"
     };
-    match run_elevated(argument) {
-        Ok(()) => {}
-        Err(error) => show_error(&error),
-    }
+
+    std::thread::spawn(move || {
+        let result = unsafe {
+            if admin {
+                if apply {
+                    apply_latency_settings(remove_webview2)
+                } else {
+                    restore_latency_settings()
+                }
+            } else {
+                run_elevated(argument)
+            }
+        };
+        STATUS_ACTIVE.store(false, Ordering::SeqCst);
+
+        match result {
+            Ok(()) if admin => {
+                unsafe {
+                    set_operation_progress(100, "Complete. See the message for details.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_info(
+                    "Lower Latency and Extra RAM Tweaks",
+                    latency_message(apply, remove_webview2),
+                );
+            }
+            Ok(()) => {
+                unsafe {
+                    set_operation_progress(100, "Complete.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            Err(error) => {
+                unsafe {
+                    set_operation_progress(100, "Failed. See the error message.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_error(&error);
+            }
+        }
+    });
 }
 
-fn latency_helper(apply: bool) -> i32 {
+fn latency_helper(apply: bool, remove_webview2: bool) -> i32 {
     let result = unsafe {
         if apply {
-            apply_latency_settings()
+            apply_latency_settings(remove_webview2)
         } else {
             restore_latency_settings()
         }
@@ -1012,11 +1203,346 @@ fn latency_helper(apply: bool) -> i32 {
         Ok(()) => {
             show_info(
                 "Lower Latency and Extra RAM Tweaks",
-                if apply {
-                    "LowLatencyTweaks applied.\n\nRestart Windows for the global timer change to take effect."
-                } else {
-                    "Previous latency settings restored."
-                },
+                latency_message(apply, remove_webview2),
+            );
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+fn operation_progress_path() -> std::path::PathBuf {
+    std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .map(|path| {
+            path.join("CodyRainy")
+                .join("ExplorerGameMode")
+                .join("operation-progress.txt")
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("ExplorerGameMode-operation-progress.txt"))
+}
+
+fn operation_progress() -> &'static Mutex<(u32, String)> {
+    OPERATION_PROGRESS.get_or_init(|| Mutex::new((0, "Starting...".to_string())))
+}
+
+fn status_heading() -> &'static Mutex<String> {
+    STATUS_HEADING.get_or_init(|| Mutex::new("Explorer Game Mode".to_string()))
+}
+
+unsafe fn set_operation_progress(percent: u32, message: &str) {
+    let percent = percent.min(100);
+    let mut changed = false;
+    {
+        let mut state = match operation_progress().lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if state.0 != percent || state.1 != message {
+            state.0 = percent;
+            state.1.clear();
+            state.1.push_str(message);
+            changed = true;
+        }
+    }
+
+    if changed {
+        let window = STATUS_WINDOW.load(Ordering::SeqCst);
+        if !window.is_null() {
+            PostMessageW(window, WM_APP_PROGRESS, 0, 0);
+        }
+    }
+}
+
+unsafe fn read_operation_progress() {
+    let path = operation_progress_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let line = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('\u{feff}');
+    let Some((percent_text, message)) = line.split_once('|') else {
+        return;
+    };
+    let Ok(percent) = percent_text.trim().parse::<u32>() else {
+        return;
+    };
+    set_operation_progress(percent, message.trim());
+}
+
+unsafe fn paint_status_window(window: HWND) {
+    let mut paint: PAINTSTRUCT = std::mem::zeroed();
+    let dc = BeginPaint(window, &mut paint);
+    if dc.is_null() {
+        return;
+    }
+
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(window, &mut client);
+    FillRect(dc, &client, GetSysColorBrush(COLOR_BTNFACE as i32));
+
+    let old_font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, 0);
+
+    let (percent, message) = match operation_progress().lock() {
+        Ok(state) => (state.0.min(100), state.1.clone()),
+        Err(poisoned) => {
+            let state = poisoned.into_inner();
+            (state.0.min(100), state.1.clone())
+        }
+    };
+
+    let heading = match status_heading().lock() {
+        Ok(heading) => heading.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    let title = wide(&heading);
+    let mut title_rect = RECT {
+        left: 20,
+        top: 16,
+        right: client.right - 20,
+        bottom: 40,
+    };
+    DrawTextW(
+        dc,
+        title.as_ptr(),
+        -1,
+        &mut title_rect,
+        DT_LEFT | DT_SINGLELINE,
+    );
+
+    let status = wide(&message);
+    let mut status_rect = RECT {
+        left: 20,
+        top: 44,
+        right: client.right - 20,
+        bottom: client.bottom - 54,
+    };
+    DrawTextW(
+        dc,
+        status.as_ptr(),
+        -1,
+        &mut status_rect,
+        DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+    );
+
+    let percent_text = wide(&format!("{percent}%"));
+    let mut percent_rect = RECT {
+        left: 20,
+        top: client.bottom - 48,
+        right: client.right - 20,
+        bottom: client.bottom - 30,
+    };
+    DrawTextW(
+        dc,
+        percent_text.as_ptr(),
+        -1,
+        &mut percent_rect,
+        DT_LEFT | DT_SINGLELINE,
+    );
+
+    let bar = RECT {
+        left: 20,
+        top: client.bottom - 28,
+        right: client.right - 20,
+        bottom: client.bottom - 12,
+    };
+    FrameRect(dc, &bar, GetSysColorBrush(COLOR_3DSHADOW as i32));
+    let inner = RECT {
+        left: bar.left + 2,
+        top: bar.top + 2,
+        right: bar.right - 2,
+        bottom: bar.bottom - 2,
+    };
+    FillRect(dc, &inner, GetSysColorBrush(COLOR_WINDOW as i32));
+    let width = (inner.right - inner.left).max(0);
+    let filled = (width as u32 * percent / 100) as i32;
+    if filled > 0 {
+        let fill = RECT {
+            left: inner.left,
+            top: inner.top,
+            right: inner.left + filled,
+            bottom: inner.bottom,
+        };
+        let brush = CreateSolidBrush(0x00D77800);
+        FillRect(dc, &fill, brush);
+        DeleteObject(brush);
+    }
+
+    SelectObject(dc, old_font);
+    EndPaint(window, &paint);
+}
+
+unsafe extern "system" fn status_window_proc(
+    window: HWND,
+    message: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_APP_PROGRESS => {
+            InvalidateRect(window, null(), 0);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            paint_status_window(window);
+            0
+        }
+        WM_CLOSE => {
+            if STATUS_ACTIVE.load(Ordering::SeqCst) {
+                0
+            } else {
+                DestroyWindow(window);
+                0
+            }
+        }
+        WM_DESTROY => {
+            STATUS_WINDOW.store(null_mut(), Ordering::SeqCst);
+            0
+        }
+        _ => DefWindowProcW(window, message, w_param, l_param),
+    }
+}
+
+unsafe fn open_operation_status(heading: &str, initial: &str) {
+    {
+        let mut current = match status_heading().lock() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        current.clear();
+        current.push_str(heading);
+    }
+
+    let _ = std::fs::remove_file(operation_progress_path());
+    set_operation_progress(0, initial);
+
+    let existing = STATUS_WINDOW.load(Ordering::SeqCst);
+    if !existing.is_null() {
+        let title = wide(heading);
+        SetWindowTextW(existing, title.as_ptr());
+        ShowWindow(existing, SW_SHOW);
+        SetForegroundWindow(existing);
+        return;
+    }
+
+    let class_name = wide(STATUS_CLASS_NAME);
+    let title = wide(heading);
+    let instance = GetModuleHandleW(null());
+    let screen_width = GetSystemMetrics(SM_CXSCREEN);
+    let screen_height = GetSystemMetrics(SM_CYSCREEN);
+    let x = (screen_width - STATUS_WIDTH) / 2;
+    let y = (screen_height - STATUS_HEIGHT) / 2;
+    let window = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        title.as_ptr(),
+        WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x,
+        y,
+        STATUS_WIDTH,
+        STATUS_HEIGHT,
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    if window.is_null() {
+        return;
+    }
+
+    STATUS_WINDOW.store(window, Ordering::SeqCst);
+    ShowWindow(window, SW_SHOW);
+    UpdateWindow(window);
+    SetForegroundWindow(window);
+}
+
+unsafe fn run_repair_xbox_action() {
+    if STATUS_ACTIVE.swap(true, Ordering::SeqCst) {
+        show_info(
+            "Xbox/Minecraft Sign-In Repair",
+            "Another tweak operation is already running. Wait for it to finish before starting another one.",
+        );
+        return;
+    }
+
+    let admin = IsUserAnAdmin() != 0;
+    open_operation_status(
+        "Xbox/Minecraft Sign-In Repair",
+        "Starting repair...",
+    );
+
+    std::thread::spawn(move || {
+        let result = unsafe {
+            if admin {
+                run_extended_profile("RepairXbox")
+            } else {
+                run_elevated("--repair-xbox")
+            }
+        };
+        STATUS_ACTIVE.store(false, Ordering::SeqCst);
+
+        match result {
+            Ok(()) if admin => {
+                unsafe {
+                    set_operation_progress(100, "Repair complete. See the message for details.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_info(
+                    "Xbox/Minecraft Sign-In Repair",
+                    "Xbox and Minecraft sign-in components were repaired.\n\nThis re-enabled the required Microsoft Account/Xbox services, restored or reinstalled Edge WebView2, and re-registered the Xbox/Gaming Services packages.\n\nIf Windows says a reboot is required, restart Windows before trying Xbox or Minecraft again.",
+                );
+            }
+            Ok(()) => {
+                unsafe {
+                    set_operation_progress(100, "Repair complete.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            Err(error) => {
+                unsafe {
+                    set_operation_progress(100, "Repair failed. See the error message.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_error(&error);
+            }
+        }
+    });
+}
+
+fn repair_xbox_helper() -> i32 {
+    match unsafe { run_extended_profile("RepairXbox") } {
+        Ok(()) => {
+            show_info(
+                "Xbox/Minecraft Sign-In Repair",
+                "Xbox and Minecraft sign-in components were repaired.\n\nThis re-enabled the required Microsoft Account/Xbox services, restored or reinstalled Edge WebView2, and re-registered the Xbox/Gaming Services packages.\n\nIf Windows says a reboot is required, restart Windows before trying Xbox or Minecraft again.",
             );
             0
         }
@@ -1254,6 +1780,23 @@ unsafe fn steam_tweaks_active() -> bool {
         && steam_install_dir()
             .map(|directory| steam_mod_expected(&directory))
             .unwrap_or(false)
+}
+
+unsafe fn close_xbox_helper_enabled() -> bool {
+    reg_get_dword(HKEY_CURRENT_USER, REG_SETTINGS, "CloseXboxHelperEnabled").unwrap_or(1) != 0
+}
+
+unsafe fn set_close_xbox_helper_enabled(enabled: bool) -> bool {
+    let Some(key) = reg_create(HKEY_CURRENT_USER, REG_SETTINGS) else {
+        return false;
+    };
+    let result = key_set_dword(
+        key,
+        "CloseXboxHelperEnabled",
+        if enabled { 1 } else { 0 },
+    );
+    RegCloseKey(key);
+    result
 }
 
 unsafe fn trim_steam_processes() -> usize {
@@ -1505,6 +2048,24 @@ fn steam_tweaks_message(enable: bool) -> &'static str {
         "Steam RAM Tweaks are on.\n\nThe Steam WebHelper mod is installed and Steam + Steam WebHelper working sets are trimmed every 10 seconds while Steam is running. Steam was restarted if it was running.\n\nTurn this off if you notice stutter."
     } else {
         "Steam RAM Tweaks are off.\n\nThe Steam WebHelper mod was removed and automatic RAM trimming stopped. Steam was restarted if it was running."
+    }
+}
+
+unsafe fn run_xbox_helper_action(enable: bool) {
+    if !set_close_xbox_helper_enabled(enable) {
+        show_error("Could not save the Xbox background helper setting.");
+        return;
+    }
+    if enable {
+        show_info(
+            "Xbox Background Helper",
+            "On. XboxPcAppFT.exe will be closed about 20 seconds after the Xbox app and its tray icon exit. The tray icon is left alone.",
+        );
+    } else {
+        show_info(
+            "Xbox Background Helper",
+            "Off. Windows may keep XboxPcAppFT.exe running after the Xbox app exits.",
+        );
     }
 }
 
@@ -1936,13 +2497,21 @@ fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
             "Steam RAM Tweaks",
             "Installs the Steam WebHelper mod and trims Steam + Steam WebHelper working sets every 10 seconds while Steam is running. Turn it off if you notice stutter.",
         )),
+        MENU_XBOX_HELPER => Some((
+            "Close Xbox Background Helper",
+            "Closes XboxPcAppFT.exe about 20 seconds after the Xbox app and its tray icon have fully exited. The Xbox tray icon is left alone.",
+        )),
         MENU_LATENCY_APPLY => Some((
-            "LowLatencyTweaks",
-            "Applies the reversible latency profile: registry, BCD clock settings, process priorities, svchost splitting, device tweaks, power plan, and DPC Checker.",
+            "Apply LowLatency/RAMTweaks",
+            "Applies the reversible latency profile and asks whether to disable Edge WebView2 for extra RAM savings. WebView2 removal can break Xbox and Minecraft sign-in until repaired.",
         )),
         MENU_LATENCY_RESTORE => Some((
             "Restore previous settings",
-            "Restores every saved registry, service, process, device, and power-plan change.",
+            "Restores every saved registry, service, process, device, power-plan, and Edge WebView2 change.",
+        )),
+        MENU_REPAIR_XBOX => Some((
+            "Repair Xbox/Minecraft Sign-In",
+            "Fixes Xbox and Minecraft sign-in by re-enabling the required Microsoft Account/Xbox services, restoring or reinstalling Edge WebView2, and re-registering the Xbox/Gaming Services packages.",
         )),
         MENU_POWER_ON => Some((
             "CodyRainy LowLatency Power Plan",
@@ -2010,9 +2579,16 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Steam RAM Tweaks: OFF"
     });
-    let apply = wide("Apply LowLatencyTweaks (admin)...");
+    let xbox_helper_on = close_xbox_helper_enabled();
+    let xbox_helper = wide(if xbox_helper_on {
+        "Close Xbox Background Helper: ON"
+    } else {
+        "Close Xbox Background Helper: OFF"
+    });
+    let apply = wide("Apply LowLatency/RAMTweaks (admin)...");
     let close_epic = wide("Close Epic Game Launcher RAM Tweak");
     let restore_latency = wide("Restore previous settings (admin)...");
+    let repair_xbox = wide("Repair Xbox/Minecraft Sign-In (admin)...");
     let power_label = wide("CodyRainy LowLatency Power Plan");
     let power_on = wide("Turn on");
     let power_off = wide("Turn off (restore previous)");
@@ -2024,9 +2600,9 @@ unsafe fn show_tray_menu(window: HWND) {
     };
     let timer_status = wide(&timer_status_text);
     let profile_status = wide(if profile_applied() {
-        "LowLatencyTweaks: applied"
+        "LowLatency/RAMTweaks: applied"
     } else {
-        "LowLatencyTweaks: not applied"
+        "LowLatency/RAMTweaks: not applied"
     });
     let about = wide("About Explorer Game Mode");
     let github = wide("GitHub: CodyRainy");
@@ -2073,6 +2649,12 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_STEAM_TWEAKS as usize,
         steam_tweaks.as_ptr(),
     );
+    AppendMenuW(
+        submenu,
+        MF_STRING | if xbox_helper_on { MF_CHECKED } else { 0 },
+        MENU_XBOX_HELPER as usize,
+        xbox_helper.as_ptr(),
+    );
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
         submenu,
@@ -2085,6 +2667,13 @@ unsafe fn show_tray_menu(window: HWND) {
         MF_STRING,
         MENU_LATENCY_RESTORE as usize,
         restore_latency.as_ptr(),
+    );
+    AppendMenuW(submenu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        submenu,
+        MF_STRING,
+        MENU_REPAIR_XBOX as usize,
+        repair_xbox.as_ptr(),
     );
 
     let power_menu = CreatePopupMenu();
@@ -2157,12 +2746,14 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_DISABLE => disable_timer(),
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
         MENU_STEAM_TWEAKS => run_steam_tweaks_action(!steam_tweaks_active()),
+        MENU_XBOX_HELPER => run_xbox_helper_action(!close_xbox_helper_enabled()),
         MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
             release_timer();
             run_latency_action(false);
         }
+        MENU_REPAIR_XBOX => run_repair_xbox_action(),
         MENU_POWER_ON => run_power_action("PowerOn"),
         MENU_POWER_OFF => run_power_action("PowerOff"),
         MENU_ABOUT => show_about(),
@@ -2251,6 +2842,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             release_timer();
+            let status = STATUS_WINDOW.swap(null_mut(), Ordering::SeqCst);
+            if !status.is_null() {
+                DestroyWindow(status);
+            }
             let hint = HINT_WINDOW.swap(null_mut(), Ordering::SeqCst);
             if !hint.is_null() {
                 DestroyWindow(hint);
@@ -2348,6 +2943,16 @@ fn run() -> Result<(), String> {
         hint_class.hbrBackground = (COLOR_BTNFACE + 1) as HBRUSH;
         let _ = RegisterClassW(&hint_class);
 
+        let status_class_name = wide(STATUS_CLASS_NAME);
+        let mut status_class: WNDCLASSW = std::mem::zeroed();
+        status_class.lpfnWndProc = Some(status_window_proc);
+        status_class.hInstance = instance;
+        status_class.lpszClassName = status_class_name.as_ptr();
+        status_class.hIcon = app_icon(IDI_APPLICATION);
+        status_class.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        status_class.hbrBackground = (COLOR_BTNFACE + 1) as HBRUSH;
+        let _ = RegisterClassW(&status_class);
+
         let title = wide(APP_NAME);
         let window = CreateWindowExW(
             0,
@@ -2403,12 +3008,27 @@ fn run() -> Result<(), String> {
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(3));
             auto_install_steam_mod();
+            let mut xbox_idle_checks = 0u32;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(STEAM_TRIM_INTERVAL_SECS));
                 let active = steam_tweaks_active();
                 STEAM_TRIM_ENABLED.store(active, Ordering::SeqCst);
                 if active {
                     trim_steam_processes();
+                }
+                if close_xbox_helper_enabled()
+                    && !process_running("XboxPcAppCE.exe")
+                    && !process_running("XboxPcApp.exe")
+                    && !process_running("XboxPcTray.exe")
+                    && process_running("XboxPcAppFT.exe")
+                {
+                    xbox_idle_checks += 1;
+                    if xbox_idle_checks >= 2 {
+                        terminate_processes("XboxPcAppFT.exe");
+                        xbox_idle_checks = 0;
+                    }
+                } else {
+                    xbox_idle_checks = 0;
                 }
             }
         });
@@ -2440,15 +3060,27 @@ fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments
         .iter()
+        .any(|argument| argument == "--apply-latency-remove-webview2")
+    {
+        std::process::exit(latency_helper(true, true));
+    }
+    if arguments
+        .iter()
         .any(|argument| argument == "--apply-latency")
     {
-        std::process::exit(latency_helper(true));
+        std::process::exit(latency_helper(true, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--restore-latency")
     {
-        std::process::exit(latency_helper(false));
+        std::process::exit(latency_helper(false, false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--repair-xbox")
+    {
+        std::process::exit(repair_xbox_helper());
     }
     for (flag, mode) in [("--power-on", "PowerOn"), ("--power-off", "PowerOff")] {
         if arguments.iter().any(|argument| argument == flag) {

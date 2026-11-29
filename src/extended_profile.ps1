@@ -1,7 +1,8 @@
 param(
-    [ValidateSet('Apply', 'Restore', 'PowerOn', 'PowerOff')]
+    [ValidateSet('Apply', 'Restore', 'PowerOn', 'PowerOff', 'RepairXbox')]
     [string]$Mode = 'Apply',
-    [string]$AppDir = ''
+    [string]$AppDir = '',
+    [switch]$RemoveWebView2
 )
 
 $ErrorActionPreference = 'Continue'
@@ -9,6 +10,7 @@ $root = Join-Path $env:ProgramData 'CodyRainy\ExplorerGameMode'
 $statePath = Join-Path $root 'extended-state.json'
 $powerStatePath = Join-Path $root 'power-state.json'
 $logPath = Join-Path $root 'extended.log'
+$progressPath = Join-Path $root 'operation-progress.txt'
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 
 function Write-Log([string]$Message) {
@@ -16,10 +18,409 @@ function Write-Log([string]$Message) {
     Add-Content -LiteralPath $logPath -Value $line
 }
 
+function Write-ProgressStatus([int]$Percent, [string]$Message) {
+    $line = '{0}|{1}' -f $Percent, $Message
+    try {
+        Set-Content -LiteralPath $progressPath -Value $line -Encoding ASCII -ErrorAction Stop
+    } catch { }
+    Write-Log ("PROGRESS {0}%: {1}" -f $Percent, $Message)
+}
+
 $script:Failures = New-Object System.Collections.Generic.List[string]
+$script:RebootRequired = $false
 function Add-Failure([string]$Message) {
     $script:Failures.Add($Message)
     Write-Log "ERROR: $Message"
+}
+
+function Ensure-WebView2State {
+    if ($null -eq $script:state.WebView2) {
+        if ($script:state -is [System.Collections.IDictionary]) {
+            $script:state['WebView2'] = [ordered]@{ Disabled = $false; Renamed = @() }
+        } else {
+            $script:state | Add-Member -NotePropertyName WebView2 -NotePropertyValue ([ordered]@{ Disabled = $false; Renamed = @() }) -Force
+        }
+    }
+    if ($null -eq $script:state.WebView2.Renamed) {
+        if ($script:state.WebView2 -is [System.Collections.IDictionary]) {
+            $script:state.WebView2['Renamed'] = @()
+        } else {
+            $script:state.WebView2 | Add-Member -NotePropertyName Renamed -NotePropertyValue @() -Force
+        }
+    }
+}
+
+function Get-WebView2Roots {
+    $roots = @()
+    $system = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application'
+    if (Test-Path -LiteralPath $system) {
+        $roots += $system
+    }
+    if ($env:LOCALAPPDATA) {
+        $user = Join-Path $env:LOCALAPPDATA 'Microsoft\EdgeWebView\Application'
+        if (Test-Path -LiteralPath $user) {
+            $roots += $user
+        }
+    }
+    return $roots
+}
+
+function Disable-WebView2 {
+    Ensure-WebView2State
+    if ($script:state.WebView2.Disabled) {
+        Write-Log 'Edge WebView2 is already disabled by this profile.'
+        return
+    }
+
+    $roots = @(Get-WebView2Roots)
+    if ($roots.Count -eq 0) {
+        Write-Log 'Edge WebView2 runtime folder was not found; nothing to disable.'
+        return
+    }
+
+    Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+
+    $renamed = New-Object System.Collections.Generic.List[object]
+    foreach ($root in $roots) {
+        $disabled = "$root.disabled"
+        if (Test-Path -LiteralPath $disabled) {
+            $disabled = "$root.disabled." + (Get-Date -Format 'yyyyMMddHHmmss')
+        }
+        try {
+            Rename-Item -LiteralPath $root -NewName (Split-Path -Leaf $disabled) -ErrorAction Stop
+            $renamed.Add([ordered]@{ Original = $root; Disabled = $disabled })
+            Write-Log "Disabled Edge WebView2 runtime at $root."
+        } catch {
+            Add-Failure "Could not disable Edge WebView2 at ${root}: $($_.Exception.Message)"
+        }
+    }
+
+    if ($renamed.Count -gt 0) {
+        $script:state.WebView2.Renamed = $renamed.ToArray()
+        $script:state.WebView2.Disabled = $true
+    }
+}
+
+function Enable-WebView2 {
+    Ensure-WebView2State
+    $entries = @($script:state.WebView2.Renamed)
+    if ($entries.Count -eq 0) {
+        $script:state.WebView2.Disabled = $false
+        $script:state.WebView2.Renamed = @()
+        return
+    }
+
+    $stillDisabled = $false
+    foreach ($entry in $entries) {
+        $original = [string]$entry.Original
+        $disabled = [string]$entry.Disabled
+        if ((Test-Path -LiteralPath $disabled) -and -not (Test-Path -LiteralPath $original)) {
+            try {
+                Rename-Item -LiteralPath $disabled -NewName (Split-Path -Leaf $original) -ErrorAction Stop
+                Write-Log "Re-enabled Edge WebView2 runtime at $original."
+            } catch {
+                $stillDisabled = $true
+                Add-Failure "Could not re-enable Edge WebView2 at ${original}: $($_.Exception.Message)"
+            }
+        } elseif (Test-Path -LiteralPath $original) {
+            Write-Log "Edge WebView2 is already enabled at $original."
+        } else {
+            $stillDisabled = $true
+            Write-Log "The disabled Edge WebView2 folder was not found at $disabled."
+        }
+    }
+
+    if (-not $stillDisabled) {
+        $script:state.WebView2.Disabled = $false
+        $script:state.WebView2.Renamed = @()
+    }
+}
+
+function Install-WebView2 {
+    $system = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application'
+    if (Test-Path -LiteralPath $system) {
+        Write-Log 'Edge WebView2 runtime is already installed.'
+        return $true
+    }
+
+    Write-Log 'Downloading the Microsoft Edge WebView2 Evergreen Bootstrapper.'
+    $installer = Join-Path $env:TEMP 'MicrosoftEdgeWebview2Setup.exe'
+    try {
+        Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer -UseBasicParsing -TimeoutSec 120
+        $process = Start-Process -FilePath $installer -ArgumentList '/silent', '/install' -Wait -PassThru
+        if ($process.ExitCode -notin 0, 3010) {
+            Add-Failure "The Edge WebView2 installer exited with code $($process.ExitCode)."
+            return $false
+        }
+    } catch {
+        Add-Failure "Could not install Edge WebView2: $($_.Exception.Message)"
+        return $false
+    }
+
+    if (Test-Path -LiteralPath $system) {
+        Write-Log 'Edge WebView2 runtime installed.'
+        return $true
+    }
+    Add-Failure 'The Edge WebView2 installer finished, but the runtime folder was not found.'
+    return $false
+}
+
+function Start-ServiceNonBlocking([string]$Name) {
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        return
+    }
+    if ($svc.Status -eq 'Running') {
+        return
+    }
+    if ($svc.Status -eq 'StartPending') {
+        Write-Log "Service $Name is already starting; continuing."
+        return
+    }
+
+    $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
+    try {
+        $proc = Start-Process -FilePath $sc -ArgumentList @('start', $Name) -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if (-not $proc.WaitForExit(10000)) {
+            try { $proc.Kill() } catch { }
+            Write-Log "WARNING: $Name is still starting after 10 seconds; continuing."
+            return
+        }
+        if ($proc.ExitCode -eq 0) {
+            Write-Log "Requested start for $Name."
+        } else {
+            Write-Log "WARNING: Could not start ${Name}: sc.exe exit code $($proc.ExitCode)."
+        }
+    } catch {
+        Write-Log "WARNING: Could not start ${Name}: $($_.Exception.Message)"
+    }
+}
+
+function Wait-ServiceRunning([string]$Name, [int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -eq 'Running') {
+            return $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Set-ServiceStartup([string]$Name, [string]$StartupType) {
+    try {
+        Set-Service -Name $Name -StartupType $StartupType -ErrorAction Stop
+        Write-Log "Set $Name startup to $StartupType."
+        return $true
+    } catch {
+        $startValue = switch ($StartupType) {
+            'Automatic' { 2 }
+            'Disabled' { 4 }
+            default { 3 }
+        }
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+        try {
+            Set-ItemProperty -LiteralPath $key -Name Start -Value $startValue -Type DWord -ErrorAction Stop
+            Write-Log "Set $Name startup to $StartupType in the registry; a reboot is required."
+            $script:RebootRequired = $true
+            return $true
+        } catch {
+            Add-Failure "Could not set ${Name} to ${StartupType}: $($_.Exception.Message)"
+            return $false
+        }
+    }
+}
+
+function Repair-XboxServices {
+    $services = @(
+        @{ Name = 'wlidsvc'; Start = 'Manual' },
+        @{ Name = 'XblAuthManager'; Start = 'Manual' },
+        @{ Name = 'XblGameSave'; Start = 'Manual' },
+        @{ Name = 'XboxNetApiSvc'; Start = 'Manual' },
+        @{ Name = 'ClipSVC'; Start = 'Manual' },
+        @{ Name = 'LicenseManager'; Start = 'Manual' },
+        @{ Name = 'AppXSvc'; Start = 'Manual' },
+        @{ Name = 'StateRepository'; Start = 'Automatic' },
+        @{ Name = 'TokenBroker'; Start = 'Manual' },
+        @{ Name = 'GamingServices'; Start = 'Manual' },
+        @{ Name = 'GamingServicesNet'; Start = 'Manual' },
+        @{ Name = 'camsvc'; Start = 'Manual' },
+        @{ Name = 'InstallService'; Start = 'Manual' },
+        @{ Name = 'AppReadiness'; Start = 'Manual' },
+        @{ Name = 'PushToInstall'; Start = 'Manual' }
+    )
+
+    Write-ProgressStatus 25 'Restoring Xbox services...'
+    for ($index = 0; $index -lt $services.Count; $index++) {
+        $item = $services[$index]
+        $name = $item.Name
+        $percent = 25 + [int](20 * $index / [Math]::Max(1, $services.Count))
+        Write-ProgressStatus $percent "Checking $name..."
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (-not $svc) {
+            Write-Log "Service $name is not installed."
+            continue
+        }
+
+        if ($svc.StartType -eq 'Disabled') {
+            Set-ServiceStartup $name $item.Start | Out-Null
+        }
+
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($svc -and $svc.StartType -eq 'Disabled') {
+            Write-Log "Service $name will start after the next reboot."
+            continue
+        }
+        if ($svc -and $svc.Status -ne 'Running') {
+            Start-ServiceNonBlocking $name
+        }
+    }
+
+    foreach ($name in 'AppXSvc', 'StateRepository', 'camsvc') {
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -eq 'Running') {
+            continue
+        }
+        if ($svc -and $svc.StartType -eq 'Disabled') {
+            Write-Log "Service $name will start after the next reboot."
+            continue
+        }
+        if (-not (Wait-ServiceRunning $name 10)) {
+            Write-Log "WARNING: $name is not running; package repair may fail."
+        }
+    }
+    Write-ProgressStatus 50 'Waiting for Xbox services...'
+}
+
+function Repair-XboxPackages {
+    Write-ProgressStatus 60 'Re-registering Xbox packages...'
+    $appx = Get-Service -Name AppXSvc -ErrorAction SilentlyContinue
+    if (-not $appx -or $appx.Status -ne 'Running') {
+        Write-Log 'AppXSvc is not running yet; package registration will complete after the next reboot.'
+        Write-ProgressStatus 90 'Restart required to finish.'
+        $script:RebootRequired = $true
+        return
+    }
+
+    $names = @(
+        'Microsoft.GamingServices',
+        'Microsoft.GamingApp',
+        'Microsoft.XboxApp',
+        'Microsoft.XboxIdentityProvider',
+        'Microsoft.XboxGameCallableUI',
+        'Microsoft.MinecraftUWP',
+        'Microsoft.WindowsStore',
+        'Microsoft.StorePurchaseApp'
+    )
+
+    Write-Log 'Closing Xbox and Store processes so packages can be re-registered.'
+    foreach ($processName in 'XboxPcApp', 'XboxPcAppFT', 'XboxGameBarWidgets', 'GameBar', 'GameBarFTServer', 'WinStore.App', 'Store') {
+        Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
+
+    try {
+        $packages = @(Get-AppxPackage -ErrorAction Stop | Where-Object { $names -contains $_.Name })
+    } catch {
+        Add-Failure "Could not enumerate Xbox/Minecraft app packages: $($_.Exception.Message)"
+        return
+    }
+
+    if ($packages.Count -eq 0) {
+        Write-Log 'No Xbox/Minecraft app packages were found for the current user.'
+        return
+    }
+
+    for ($index = 0; $index -lt $packages.Count; $index++) {
+        $pkg = $packages[$index]
+        $percent = 60 + [int](30 * $index / [Math]::Max(1, $packages.Count))
+        Write-ProgressStatus $percent "Re-registering $($pkg.Name)..."
+        $manifest = Join-Path $pkg.InstallLocation 'AppxManifest.xml'
+        if (-not (Test-Path -LiteralPath $manifest)) {
+            Write-Log "Manifest not found for $($pkg.Name)."
+            continue
+        }
+        try {
+            Add-AppxPackage -DisableDevelopmentMode -Register $manifest -ErrorAction Stop
+            Write-Log "Re-registered $($pkg.Name)."
+        } catch {
+            $message = $_.Exception.Message
+            if ($message -match '0x80073D02') {
+                Write-Log "Package $($pkg.Name) is in use; closing its processes and retrying."
+                foreach ($processName in 'XboxPcApp', 'XboxPcAppFT', 'XboxGameBarWidgets', 'GameBar', 'GameBarFTServer', 'WinStore.App', 'Store') {
+                    Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Seconds 3
+                try {
+                    Add-AppxPackage -DisableDevelopmentMode -Register $manifest -ErrorAction Stop
+                    Write-Log "Re-registered $($pkg.Name) on retry."
+                    continue
+                } catch {
+                    $message = $_.Exception.Message
+                }
+            }
+            if ($pkg.Name -in 'Microsoft.WindowsStore', 'Microsoft.StorePurchaseApp') {
+                Write-Log "WARNING: Could not re-register $($pkg.Name): $message"
+            } else {
+                Add-Failure "Could not re-register $($pkg.Name): $message"
+            }
+        }
+    }
+    Write-ProgressStatus 95 'Finishing repair...'
+
+    foreach ($name in $names) {
+        if (-not ($packages | Where-Object { $_.Name -eq $name })) {
+            Write-Log "Package $name is not installed for the current user."
+        }
+    }
+}
+
+function Invoke-RepairXbox {
+    Write-Log 'Repairing Xbox/Minecraft sign-in.'
+    Write-ProgressStatus 0 'Starting repair...'
+    $hadState = Test-Path -LiteralPath $statePath
+    if ($hadState) {
+        try {
+            $script:state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        } catch {
+            Add-Failure "The extended backup could not be read: $($_.Exception.Message)"
+            return
+        }
+        Write-ProgressStatus 10 'Restoring Edge WebView2...'
+        Ensure-WebView2State
+        Enable-WebView2
+        ($script:state | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $statePath -Encoding UTF8
+        Write-ProgressStatus 20 'Edge WebView2 is ready.'
+    } else {
+        $script:state = [ordered]@{ WebView2 = [ordered]@{ Disabled = $false; Renamed = @() } }
+        Write-ProgressStatus 20 'Edge WebView2 is ready.'
+    }
+
+    $system = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application'
+    if (-not (Test-Path -LiteralPath $system)) {
+        Write-ProgressStatus 15 'Installing Edge WebView2...'
+        Install-WebView2 | Out-Null
+        Write-ProgressStatus 20 'Edge WebView2 is ready.'
+    } else {
+        Write-Log 'Edge WebView2 runtime is present.'
+    }
+
+    Repair-XboxServices
+    Start-Sleep -Seconds 2
+    Repair-XboxPackages
+
+    if ($script:RebootRequired) {
+        Write-Log 'A reboot is required to finish applying protected Xbox service changes.'
+        Write-ProgressStatus 100 'Repair complete. Restart Windows to finish.'
+    } else {
+        Write-ProgressStatus 100 'Repair complete.'
+    }
+
+    if ($hadState) {
+        ($script:state | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $statePath -Encoding UTF8
+    }
 }
 
 function Get-RegValue([string]$Path, [string]$Name) {
@@ -238,6 +639,7 @@ function Import-PowerScheme([string]$File, [string]$Name, [switch]$CreateIfMissi
 }
 
 function Invoke-Apply {
+    Write-ProgressStatus 0 'Starting LowLatency/RAMTweaks...'
     $state = $null
     $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
     if (Test-Path -LiteralPath $statePath) {
@@ -260,6 +662,7 @@ function Invoke-Apply {
             Power    = [ordered]@{ Previous = $null; Created = @(); Renamed = @() }
             DpcRun   = [ordered]@{ Exists = $false; Value = $null }
             VcInstalled = $false
+            WebView2 = [ordered]@{ Disabled = $false; Renamed = @() }
         }
 
         foreach ($name in 'useplatformclock', 'useplatformtick', 'disabledynamictick') {
@@ -292,20 +695,33 @@ function Invoke-Apply {
         ($state | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $statePath -Encoding UTF8
         Write-Log 'Captured extended backup.'
     }
+    Write-ProgressStatus 10 'Saved the previous settings.'
 
     $script:state = $state
+    Ensure-WebView2State
+    Write-ProgressStatus 15 'Configuring Edge WebView2...'
+
+    if ($RemoveWebView2) {
+        Disable-WebView2
+    } elseif ($state.WebView2.Disabled) {
+        Write-Log 'Edge WebView2 was previously disabled; re-enabling because removal was declined.'
+        Enable-WebView2
+    }
+    Write-ProgressStatus 25 'Edge WebView2 configured.'
 
     Write-Log 'Applying BCD clock settings.'
     & bcdedit /deletevalue useplatformclock 2>$null | Out-Null
     & bcdedit /set useplatformtick no | Out-Null
     & bcdedit /set disabledynamictick yes | Out-Null
 
+    Write-ProgressStatus 35 'Applying process priority overrides...'
     Write-Log 'Applying process priority overrides.'
     foreach ($item in $ifeoValues) {
         $path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$($item.Exe)\PerfOptions"
         Set-RegDword $path $item.Name $item.Value
     }
 
+    Write-ProgressStatus 45 'Configuring svchost service splitting...'
     Write-Log 'Disabling svchost service splitting.'
     try {
         Set-RegDword 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' 4294967295
@@ -313,6 +729,7 @@ function Invoke-Apply {
         Add-Failure "Could not disable svchost service splitting: $($_.Exception.Message)"
     }
 
+    Write-ProgressStatus 55 'Disabling selected devices...'
     Write-Log 'Disabling selected non-network devices.'
     foreach ($name in $deviceNames) {
         $devices = Get-PnpDevice -FriendlyName $name -ErrorAction SilentlyContinue
@@ -329,6 +746,7 @@ function Invoke-Apply {
         }
     }
 
+    Write-ProgressStatus 70 'Applying the power plan...'
     Write-Log 'Importing and activating power plans.'
     Rename-LegacyPowerSchemes
     $powerBefore = Get-ActiveSchemeGuid
@@ -339,6 +757,7 @@ function Invoke-Apply {
     if ($normal) { & powercfg /setactive $normal | Out-Null }
     Save-PowerState $powerBefore
 
+    Write-ProgressStatus 80 'Adding the DPC Checker startup entry...'
     Write-Log 'Adding DPC Checker startup entry.'
     if (Test-Path -LiteralPath 'C:\Explorer Game Mode Tools\DPC Checker\dpclat.exe') {
         New-ItemProperty -LiteralPath $runKey -Name 'DPC Checker' -Value 'C:\Explorer Game Mode Tools\DPC Checker\dpclat.exe' -PropertyType String -Force | Out-Null
@@ -347,6 +766,7 @@ function Invoke-Apply {
     }
 
     if (-not $state.VcInstalled) {
+        Write-ProgressStatus 85 'Installing the Visual C++ redistributable...'
         Write-Log 'Installing the Visual C++ 2015-2022 redistributable.'
         try {
             $installer = Join-Path $env:TEMP 'vc_redist.x64.exe'
@@ -363,11 +783,14 @@ function Invoke-Apply {
     }
 
     ($state | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $statePath -Encoding UTF8
+    Write-ProgressStatus 100 'LowLatency/RAMTweaks applied.'
 }
 
 function Invoke-Restore {
+    Write-ProgressStatus 0 'Restoring previous settings...'
     if (-not (Test-Path -LiteralPath $statePath)) {
         Write-Log 'No extended backup found; nothing to restore.'
+        Write-ProgressStatus 100 'Nothing to restore.'
         return
     }
 
@@ -379,9 +802,17 @@ function Invoke-Restore {
     }
     if (-not $state.Applied) {
         Write-Log 'The extended backup is already restored.'
+        Write-ProgressStatus 100 'Already restored.'
         return
     }
 
+    $script:state = $state
+    Ensure-WebView2State
+    Write-ProgressStatus 10 'Restoring Edge WebView2...'
+    Write-Log 'Restoring Edge WebView2.'
+    Enable-WebView2
+
+    Write-ProgressStatus 20 'Restoring BCD clock settings...'
     Write-Log 'Restoring BCD clock settings.'
     foreach ($name in 'useplatformclock', 'useplatformtick', 'disabledynamictick') {
         $prior = $state.Bcd.$name
@@ -392,6 +823,7 @@ function Invoke-Restore {
         }
     }
 
+    Write-ProgressStatus 35 'Restoring process priority overrides...'
     Write-Log 'Restoring process priority overrides.'
     foreach ($entry in $state.Ifeo) {
         if ($entry.Exists) {
@@ -401,6 +833,7 @@ function Invoke-Restore {
         }
     }
 
+    Write-ProgressStatus 50 'Restoring the svchost setting...'
     Write-Log 'Restoring the svchost service splitting setting.'
     $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Control'
     if ($state.SvcHost.Exists) {
@@ -409,6 +842,7 @@ function Invoke-Restore {
         Remove-ItemProperty -LiteralPath $svcKey -Name 'SvcHostSplitThresholdInKB' -ErrorAction SilentlyContinue
     }
 
+    Write-ProgressStatus 60 'Re-enabling devices...'
     Write-Log 'Re-enabling devices disabled by the profile.'
     foreach ($device in $state.Devices) {
         try {
@@ -419,6 +853,7 @@ function Invoke-Restore {
         }
     }
 
+    Write-ProgressStatus 75 'Restoring the previous power plan...'
     Write-Log 'Restoring the previous power plan.'
     if ($state.Power.Previous) {
         & powercfg /setactive $state.Power.Previous | Out-Null
@@ -431,6 +866,7 @@ function Invoke-Restore {
         if ($guid) { & powercfg /delete $guid 2>$null | Out-Null }
     }
 
+    Write-ProgressStatus 90 'Restoring the DPC Checker startup entry...'
     Write-Log 'Restoring the DPC Checker startup entry.'
     $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
     if ($state.DpcRun.Exists) {
@@ -442,6 +878,7 @@ function Invoke-Restore {
     $state.Applied = $false
     ($state | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $statePath -Encoding UTF8
     Write-Log 'Extended profile restored. The Visual C++ redistributable is left installed.'
+    Write-ProgressStatus 100 'Previous latency settings restored.'
 }
 
 function Invoke-PowerOn([string]$File, [string]$Name) {
@@ -483,12 +920,20 @@ try {
         'Restore' { Invoke-Restore }
         'PowerOn' { Invoke-PowerOn 'CodyRainy LowLatency Power Plan.pow' 'CodyRainy LowLatency Power Plan' }
         'PowerOff' { Invoke-PowerOff }
+        'RepairXbox' { Invoke-RepairXbox }
     }
 } catch {
     Add-Failure "Unexpected error: $($_.Exception.Message)"
 }
 
 if ($script:Failures.Count -gt 0) {
+    if ($Mode -eq 'RepairXbox') {
+        Write-ProgressStatus 100 'Repair finished with errors. See the message.'
+    } elseif ($Mode -eq 'Apply') {
+        Write-ProgressStatus 100 'LowLatency/RAMTweaks finished with errors.'
+    } elseif ($Mode -eq 'Restore') {
+        Write-ProgressStatus 100 'Restore finished with errors.'
+    }
     Write-Log ('Finished with {0} error(s).' -f $script:Failures.Count)
     exit 1
 }
