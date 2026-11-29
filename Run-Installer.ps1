@@ -26,7 +26,11 @@ try {
     Remove-Item -Recurse -Force $TempDir
     
     if ($Process.ExitCode -eq 0) {
-        Write-Host "Installation completed successfully." -ForegroundColor Green
+        Write-Host "Installation completed successfully. Restarting File Explorer..." -ForegroundColor Green
+        Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe')
+        Write-Host "File Explorer restarted." -ForegroundColor Green
     } else {
         Write-Host "Installation failed with exit code: $($Process.ExitCode)" -ForegroundColor Red
     }

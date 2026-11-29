@@ -67,6 +67,8 @@ const MENU_CLOSE_EPIC: u32 = 1019;
 const MENU_STEAM_TWEAKS: u32 = 1020;
 const MENU_REPAIR_XBOX: u32 = 1021;
 const MENU_XBOX_HELPER: u32 = 1022;
+const MENU_TEXT_INPUT: u32 = 1023;
+const MENU_REPAIR_SEARCH: u32 = 1024;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 const HINT_CLASS_NAME: &str = "ExplorerGameModeHintWindow";
 const STATUS_CLASS_NAME: &str = "ExplorerGameModeStatusWindow";
@@ -714,7 +716,7 @@ unsafe fn load_backup() -> Option<LatencyBackup> {
     Some(backup)
 }
 
-unsafe fn apply_latency_settings(remove_webview2: bool) -> Result<(), String> {
+unsafe fn apply_latency_settings(remove_webview2: bool, disable_text_input: bool) -> Result<(), String> {
     if load_backup().is_none() {
         let backup = capture_backup();
         if !save_backup(&backup) {
@@ -780,11 +782,16 @@ unsafe fn apply_latency_settings(remove_webview2: bool) -> Result<(), String> {
         return Err(format!("Could not update: {}.", failures.join(", ")));
     }
 
+    let mut extra_args: Vec<&str> = Vec::new();
     if remove_webview2 {
-        run_extended_profile_with_args("Apply", &["-RemoveWebView2"])
-    } else {
-        run_extended_profile("Apply")
+        extra_args.push("-RemoveWebView2");
     }
+    if disable_text_input {
+        extra_args.push("-DisableTextInput");
+    }
+    run_extended_profile_with_args("Apply", &extra_args)?;
+    set_operation_progress(100, "Latency tweaks applied. Running Run-Installer.ps1...");
+    run_installer_script()
 }
 
 unsafe fn restore_dword(
@@ -907,6 +914,72 @@ unsafe fn current_exe_path() -> Result<String, String> {
     }
     buffer.truncate(length as usize);
     Ok(String::from_utf16_lossy(&buffer))
+}
+
+unsafe fn run_installer_script() -> Result<(), String> {
+    let executable = current_exe_path()?;
+    let exe_dir = std::path::Path::new(&executable)
+        .parent()
+        .ok_or_else(|| "Could not determine the application folder.".to_string())?;
+    let mut candidates = vec![exe_dir.join("Run-Installer.ps1")];
+    if let Some(parent) = exe_dir.parent() {
+        candidates.push(parent.join("Run-Installer.ps1"));
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("Run-Installer.ps1"));
+        }
+    }
+    let script = candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            format!(
+                "Latency tweaks were applied, but Run-Installer.ps1 was not found beside the app, in its parent folder, or in the project root ({executable})."
+            )
+        })?;
+
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|error| format!("Could not start Run-Installer.ps1: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not capture the installer script output.".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Could not capture the installer script errors.".to_string())?;
+    let error_reader = std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(stderr)).map_while(Result::ok) {
+            let line = line.trim();
+            if !line.is_empty() {
+                // SAFETY: the status window is updated through its existing shared progress state.
+                unsafe { set_operation_progress(100, &format!("Installer: {line}")) };
+            }
+        }
+    });
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+        let line = line.trim();
+        if !line.is_empty() {
+            set_operation_progress(100, line);
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("Could not wait for Run-Installer.ps1: {error}"))?;
+    let _ = error_reader.join();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Run-Installer.ps1 exited with status {}.",
+            status.code().unwrap_or(-1)
+        ))
+    }
 }
 
 unsafe fn run_extended_profile(mode: &str) -> Result<(), String> {
@@ -1069,12 +1142,26 @@ unsafe fn ask_remove_webview2() -> bool {
     ) == IDYES
 }
 
-fn latency_message(apply: bool, remove_webview2: bool) -> &'static str {
+unsafe fn ask_disable_text_input() -> bool {
+    let text = wide(
+        "Also disable the Text Input Management Service, TextInputHost.exe, and SearchHost.exe?\n\nThis typically saves 150-200 MB of RAM, mostly from SearchHost.exe. The exact amount varies.\n\nWarning: This breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Start-menu search still works.\n\nTo repair it later, use 'Text Input + Search UI: ON' in this menu, or run 'Repair Windows Search'. A restart may be required.\n\nDisable text input and the taskbar search UI?",
+    );
+    let title = wide("LowLatency/RAMTweaks");
+    MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+
+fn latency_message(apply: bool, remove_webview2: bool, disable_text_input: bool) -> &'static str {
     if apply {
-        if remove_webview2 {
-            "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nRestart Windows for the global timer change to take effect."
-        } else {
-            "LowLatency/RAMTweaks applied.\n\nRestart Windows for the global timer change to take effect."
+        match (remove_webview2, disable_text_input) {
+            (true, true) => "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nText Input Service and taskbar search UI were disabled to save RAM. To restore the taskbar search box, IMEs, the touch keyboard, handwriting, and emoji input, use 'Text Input + Search UI: ON' or 'Repair Windows Search' in this menu.\n\nRestart Windows for the global timer change to take effect.",
+            (true, false) => "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nRestart Windows for the global timer change to take effect.",
+            (false, true) => "LowLatency/RAMTweaks applied.\n\nText Input Service and taskbar search UI were disabled to save RAM. To restore the taskbar search box, IMEs, the touch keyboard, handwriting, and emoji input, use 'Text Input + Search UI: ON' or 'Repair Windows Search' in this menu.\n\nRestart Windows for the global timer change to take effect.",
+            (false, false) => "LowLatency/RAMTweaks applied.\n\nRestart Windows for the global timer change to take effect.",
         }
     } else {
         "Previous latency settings restored."
@@ -1084,7 +1171,7 @@ fn latency_message(apply: bool, remove_webview2: bool) -> &'static str {
 unsafe fn run_latency_action(apply: bool) {
     if apply {
         let text = wide(
-            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nYou will be asked whether to remove Edge WebView2 for extra RAM savings.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
+            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nYou will be asked whether to remove Edge WebView2 and whether to disable the Text Input Service plus taskbar search UI for extra RAM savings. Disabling them breaks the taskbar search box and other text input features; you can repair them from this menu.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
         );
         let title = wide("Lower Latency and Extra RAM Tweaks");
         let choice = MessageBoxW(
@@ -1099,6 +1186,7 @@ unsafe fn run_latency_action(apply: bool) {
     }
 
     let remove_webview2 = apply && ask_remove_webview2();
+    let disable_text_input = apply && ask_disable_text_input();
 
     if STATUS_ACTIVE.swap(true, Ordering::SeqCst) {
         show_info(
@@ -1122,10 +1210,11 @@ unsafe fn run_latency_action(apply: bool) {
     open_operation_status(heading, initial);
 
     let argument = if apply {
-        if remove_webview2 {
-            "--apply-latency-remove-webview2"
-        } else {
-            "--apply-latency"
+        match (remove_webview2, disable_text_input) {
+            (true, true) => "--apply-latency-remove-webview2-disable-textinput",
+            (true, false) => "--apply-latency-remove-webview2",
+            (false, true) => "--apply-latency-disable-textinput",
+            (false, false) => "--apply-latency",
         }
     } else {
         "--restore-latency"
@@ -1135,7 +1224,7 @@ unsafe fn run_latency_action(apply: bool) {
         let result = unsafe {
             if admin {
                 if apply {
-                    apply_latency_settings(remove_webview2)
+                    apply_latency_settings(remove_webview2, disable_text_input)
                 } else {
                     restore_latency_settings()
                 }
@@ -1159,8 +1248,9 @@ unsafe fn run_latency_action(apply: bool) {
                 }
                 show_info(
                     "Lower Latency and Extra RAM Tweaks",
-                    latency_message(apply, remove_webview2),
+                    latency_message(apply, remove_webview2, disable_text_input),
                 );
+                prompt_restart_if_needed();
             }
             Ok(()) => {
                 unsafe {
@@ -1191,10 +1281,10 @@ unsafe fn run_latency_action(apply: bool) {
     });
 }
 
-fn latency_helper(apply: bool, remove_webview2: bool) -> i32 {
+fn latency_helper(apply: bool, remove_webview2: bool, disable_text_input: bool) -> i32 {
     let result = unsafe {
         if apply {
-            apply_latency_settings(remove_webview2)
+            apply_latency_settings(remove_webview2, disable_text_input)
         } else {
             restore_latency_settings()
         }
@@ -1203,8 +1293,9 @@ fn latency_helper(apply: bool, remove_webview2: bool) -> i32 {
         Ok(()) => {
             show_info(
                 "Lower Latency and Extra RAM Tweaks",
-                latency_message(apply, remove_webview2),
+                latency_message(apply, remove_webview2, disable_text_input),
             );
+            prompt_restart_if_needed();
             0
         }
         Err(error) => {
@@ -1553,6 +1644,107 @@ fn repair_xbox_helper() -> i32 {
     }
 }
 
+unsafe fn run_repair_search_action() {
+    let text = wide(
+        "Repair Windows Search?\n\nThis restores the Search UI if its executable was disabled, enables and starts the Windows Search service, resets a damaged search index, and briefly restarts Windows Explorer (the taskbar). Open File Explorer windows will close.\n\nThe index rebuilds in the background and may take a while.\n\nContinue?",
+    );
+    let title = wide("Repair Windows Search");
+    if MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) != IDYES
+    {
+        return;
+    }
+
+    if STATUS_ACTIVE.swap(true, Ordering::SeqCst) {
+        show_info(
+            "Repair Windows Search",
+            "Another tweak operation is already running. Wait for it to finish before starting another one.",
+        );
+        return;
+    }
+
+    let admin = IsUserAnAdmin() != 0;
+    open_operation_status(
+        "Repair Windows Search",
+        "Starting Windows Search repair...",
+    );
+
+    std::thread::spawn(move || {
+        let result = unsafe {
+            if admin {
+                run_extended_profile("RepairSearch")
+            } else {
+                run_elevated("--repair-search")
+            }
+        };
+        STATUS_ACTIVE.store(false, Ordering::SeqCst);
+
+        match result {
+            Ok(()) if admin => {
+                unsafe {
+                    set_operation_progress(100, "Repair complete. See the message for details.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_info(
+                    "Repair Windows Search",
+                    "Windows Search was repaired.\n\nThe Search UI was restored if it had been disabled, and the Windows Search service is enabled and running. The search index will rebuild in the background, which can take a while on a large drive. The taskbar was restarted.\n\nIf the taskbar search box still does not respond, restart Windows.",
+                );
+            }
+            Ok(()) => {
+                unsafe {
+                    set_operation_progress(100, "Repair complete.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            Err(error) => {
+                unsafe {
+                    set_operation_progress(100, "Repair failed. See the error message.");
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                unsafe {
+                    let window = STATUS_WINDOW.load(Ordering::SeqCst);
+                    if !window.is_null() {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                }
+                show_error(&error);
+            }
+        }
+    });
+}
+
+fn repair_search_helper() -> i32 {
+    match unsafe { run_extended_profile("RepairSearch") } {
+        Ok(()) => {
+            show_info(
+                "Repair Windows Search",
+                "Windows Search was repaired.\n\nThe Search UI was restored if it had been disabled, and the Windows Search service is enabled and running. The search index will rebuild in the background, which can take a while on a large drive. The taskbar was restarted.\n\nIf the taskbar search box still does not respond, restart Windows.",
+            );
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
 fn power_message(mode: &str) -> &'static str {
     match mode {
         "PowerOn" => "CodyRainy LowLatency Power Plan is now active.",
@@ -1797,6 +1989,96 @@ unsafe fn set_close_xbox_helper_enabled(enabled: bool) -> bool {
     );
     RegCloseKey(key);
     result
+}
+
+fn text_input_host_enabled() -> Option<bool> {
+    let paths = [
+        r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe",
+        r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\TextInputHost.exe",
+    ];
+    for path in paths {
+        if Path::new(path).exists() {
+            return Some(true);
+        }
+        let disabled = format!("{}.disabled", path);
+        if Path::new(&disabled).exists() {
+            return Some(false);
+        }
+    }
+    None
+}
+
+fn search_host_enabled() -> Option<bool> {
+    let paths = [
+        r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe",
+        r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchHost.exe",
+    ];
+    for path in paths {
+        if Path::new(path).exists() {
+            return Some(true);
+        }
+        let disabled = format!("{}.disabled", path);
+        if Path::new(&disabled).exists() {
+            return Some(false);
+        }
+    }
+    None
+}
+
+fn reboot_required() -> bool {
+    std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .map(|path| {
+            path.join("CodyRainy")
+                .join("ExplorerGameMode")
+                .join("reboot-required.txt")
+        })
+        .map(|path| path.exists())
+        .unwrap_or(false)
+}
+
+fn prompt_restart_if_needed() {
+    if !reboot_required() {
+        return;
+    }
+    let text = wide(
+        "A restart is required for the changes to take effect.\n\nRestart Windows now?",
+    );
+    let title = wide("Restart required");
+    let choice = unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1,
+        )
+    };
+    if choice != IDYES {
+        return;
+    }
+    match std::process::Command::new("shutdown")
+        .args(["/r", "/t", "0"])
+        .creation_flags(0x08000000)
+        .spawn()
+    {
+        Ok(_) => {}
+        Err(error) => show_error(&format!("Could not restart Windows: {error}")),
+    }
+}
+
+unsafe fn text_input_service_enabled() -> bool {
+    let service_enabled = reg_get_dword(
+        HKEY_LOCAL_MACHINE,
+        "SYSTEM\\CurrentControlSet\\Services\\TextInputManagementService",
+        "Start",
+    )
+    .map(|start| start != 4)
+    .unwrap_or(true);
+    let search_enabled = search_host_enabled().unwrap_or(true);
+    match text_input_host_enabled() {
+        Some(host_enabled) => service_enabled && host_enabled && search_enabled,
+        None => service_enabled && search_enabled,
+    }
 }
 
 unsafe fn trim_steam_processes() -> usize {
@@ -2066,6 +2348,69 @@ unsafe fn run_xbox_helper_action(enable: bool) {
             "Xbox Background Helper",
             "Off. Windows may keep XboxPcAppFT.exe running after the Xbox app exits.",
         );
+    }
+}
+
+fn text_input_message(enable: bool) -> &'static str {
+    if enable {
+        "The Text Input Management Service is enabled, and TextInputHost.exe and SearchHost.exe were restored.\n\nIME, touch keyboard, handwriting, expressive input, and taskbar search are available again.\n\nIf a restart is required, you will be asked to restart now."
+    } else {
+        "The Text Input Management Service is disabled, and TextInputHost.exe and SearchHost.exe were renamed to .disabled.\n\nThis saves RAM, but the taskbar search box, IMEs, the touch keyboard, handwriting, expressive input, and some text input features may not work until you turn them back on from this menu. Start-menu search still works.\n\nIf a restart is required, you will be asked to restart now."
+    }
+}
+
+unsafe fn run_text_input_action(enable: bool) {
+    if !enable {
+        let text = wide(
+            "Disable the Text Input Management Service and taskbar search UI?\n\nThis saves RAM, but it breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. It renames TextInputHost.exe and SearchHost.exe to .disabled. Start-menu search still works.\n\nYou can restore them from this menu at any time.\n\nDisable them?",
+        );
+        let title = wide("Text Input + Search UI");
+        if MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return;
+        }
+    }
+
+    let mode = if enable { "TextInputOn" } else { "TextInputOff" };
+    if IsUserAnAdmin() != 0 {
+        match run_extended_profile(mode) {
+            Ok(()) => {
+                show_info("Text Input + Search UI", text_input_message(enable));
+                prompt_restart_if_needed();
+            }
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if enable {
+        "--text-input-on"
+    } else {
+        "--text-input-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn text_input_helper(enable: bool) -> i32 {
+    let mode = if enable { "TextInputOn" } else { "TextInputOff" };
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            show_info("Text Input + Search UI", text_input_message(enable));
+            prompt_restart_if_needed();
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
     }
 }
 
@@ -2501,13 +2846,21 @@ fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
             "Close Xbox Background Helper",
             "Closes XboxPcAppFT.exe about 20 seconds after the Xbox app and its tray icon have fully exited. The Xbox tray icon is left alone.",
         )),
+        MENU_TEXT_INPUT => Some((
+            "Text Input + Search UI",
+            "Disables the Text Input Management Service and renames TextInputHost.exe and SearchHost.exe to .disabled to save RAM. This breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Turn it back on here to restore them; Repair Windows Search also restores them.",
+        )),
+        MENU_REPAIR_SEARCH => Some((
+            "Repair Windows Search",
+            "Restores the Search UI if its executable was disabled, enables and starts the Windows Search service, resets a damaged search index, restarts the Search processes, and reloads the taskbar. The index rebuilds in the background.",
+        )),
         MENU_LATENCY_APPLY => Some((
             "Apply LowLatency/RAMTweaks",
-            "Applies the reversible latency profile and asks whether to disable Edge WebView2 for extra RAM savings. WebView2 removal can break Xbox and Minecraft sign-in until repaired.",
+            "Applies the reversible low-latency profile and asks whether to remove Edge WebView2 and disable the Text Input Service plus taskbar search UI for extra RAM savings. Then it installs StartAllBack, a faster, cleaner taskbar with the classic Windows look. StartAllBack is lighter than the Windows 11 taskbar, so it uses less RAM and keeps the desktop feeling snappy. A successful install restarts Explorer. WebView2 removal can break Xbox/Minecraft sign-in; text input/search changes break the taskbar search box and can be repaired from this menu.",
         )),
         MENU_LATENCY_RESTORE => Some((
             "Restore previous settings",
-            "Restores every saved registry, service, process, device, power-plan, and Edge WebView2 change.",
+            "Restores every saved registry, service, process, device, power-plan, Edge WebView2, and text-input change.",
         )),
         MENU_REPAIR_XBOX => Some((
             "Repair Xbox/Minecraft Sign-In",
@@ -2585,10 +2938,17 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Close Xbox Background Helper: OFF"
     });
+    let text_input_on = text_input_service_enabled();
+    let text_input = wide(if text_input_on {
+        "Text Input + Search UI: ON"
+    } else {
+        "Text Input + Search UI: OFF"
+    });
     let apply = wide("Apply LowLatency/RAMTweaks (admin)...");
     let close_epic = wide("Close Epic Game Launcher RAM Tweak");
     let restore_latency = wide("Restore previous settings (admin)...");
     let repair_xbox = wide("Repair Xbox/Minecraft Sign-In (admin)...");
+    let repair_search = wide("Repair Windows Search (admin)...");
     let power_label = wide("CodyRainy LowLatency Power Plan");
     let power_on = wide("Turn on");
     let power_off = wide("Turn off (restore previous)");
@@ -2655,6 +3015,12 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_XBOX_HELPER as usize,
         xbox_helper.as_ptr(),
     );
+    AppendMenuW(
+        submenu,
+        MF_STRING | if text_input_on { MF_CHECKED } else { 0 },
+        MENU_TEXT_INPUT as usize,
+        text_input.as_ptr(),
+    );
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
         submenu,
@@ -2674,6 +3040,12 @@ unsafe fn show_tray_menu(window: HWND) {
         MF_STRING,
         MENU_REPAIR_XBOX as usize,
         repair_xbox.as_ptr(),
+    );
+    AppendMenuW(
+        submenu,
+        MF_STRING,
+        MENU_REPAIR_SEARCH as usize,
+        repair_search.as_ptr(),
     );
 
     let power_menu = CreatePopupMenu();
@@ -2747,6 +3119,7 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
         MENU_STEAM_TWEAKS => run_steam_tweaks_action(!steam_tweaks_active()),
         MENU_XBOX_HELPER => run_xbox_helper_action(!close_xbox_helper_enabled()),
+        MENU_TEXT_INPUT => run_text_input_action(!text_input_service_enabled()),
         MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
@@ -2754,6 +3127,7 @@ unsafe fn show_tray_menu(window: HWND) {
             run_latency_action(false);
         }
         MENU_REPAIR_XBOX => run_repair_xbox_action(),
+        MENU_REPAIR_SEARCH => run_repair_search_action(),
         MENU_POWER_ON => run_power_action("PowerOn"),
         MENU_POWER_OFF => run_power_action("PowerOff"),
         MENU_ABOUT => show_about(),
@@ -3060,27 +3434,57 @@ fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments
         .iter()
+        .any(|argument| argument == "--apply-latency-remove-webview2-disable-textinput")
+    {
+        std::process::exit(latency_helper(true, true, true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--apply-latency-disable-textinput")
+    {
+        std::process::exit(latency_helper(true, false, true));
+    }
+    if arguments
+        .iter()
         .any(|argument| argument == "--apply-latency-remove-webview2")
     {
-        std::process::exit(latency_helper(true, true));
+        std::process::exit(latency_helper(true, true, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--apply-latency")
     {
-        std::process::exit(latency_helper(true, false));
+        std::process::exit(latency_helper(true, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--restore-latency")
     {
-        std::process::exit(latency_helper(false, false));
+        std::process::exit(latency_helper(false, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--repair-xbox")
     {
         std::process::exit(repair_xbox_helper());
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--repair-search")
+    {
+        std::process::exit(repair_search_helper());
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--text-input-on")
+    {
+        std::process::exit(text_input_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--text-input-off")
+    {
+        std::process::exit(text_input_helper(false));
     }
     for (flag, mode) in [("--power-on", "PowerOn"), ("--power-off", "PowerOff")] {
         if arguments.iter().any(|argument| argument == flag) {

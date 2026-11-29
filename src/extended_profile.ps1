@@ -1,8 +1,9 @@
 param(
-    [ValidateSet('Apply', 'Restore', 'PowerOn', 'PowerOff', 'RepairXbox')]
+    [ValidateSet('Apply', 'Restore', 'PowerOn', 'PowerOff', 'RepairXbox', 'RepairSearch', 'TextInputOn', 'TextInputOff', 'InstallStartAllBack')]
     [string]$Mode = 'Apply',
     [string]$AppDir = '',
-    [switch]$RemoveWebView2
+    [switch]$RemoveWebView2,
+    [switch]$DisableTextInput
 )
 
 $ErrorActionPreference = 'Continue'
@@ -46,6 +47,16 @@ function Ensure-WebView2State {
             $script:state.WebView2['Renamed'] = @()
         } else {
             $script:state.WebView2 | Add-Member -NotePropertyName Renamed -NotePropertyValue @() -Force
+        }
+    }
+}
+
+function Ensure-TextInputState {
+    if ($null -eq $script:state.TextInput) {
+        if ($script:state -is [System.Collections.IDictionary]) {
+            $script:state['TextInput'] = [ordered]@{ DisabledByProfile = $false }
+        } else {
+            $script:state | Add-Member -NotePropertyName TextInput -NotePropertyValue ([ordered]@{ DisabledByProfile = $false }) -Force
         }
     }
 }
@@ -663,6 +674,7 @@ function Invoke-Apply {
             DpcRun   = [ordered]@{ Exists = $false; Value = $null }
             VcInstalled = $false
             WebView2 = [ordered]@{ Disabled = $false; Renamed = @() }
+            TextInput = [ordered]@{ DisabledByProfile = $false }
         }
 
         foreach ($name in 'useplatformclock', 'useplatformtick', 'disabledynamictick') {
@@ -699,6 +711,7 @@ function Invoke-Apply {
 
     $script:state = $state
     Ensure-WebView2State
+    Ensure-TextInputState
     Write-ProgressStatus 15 'Configuring Edge WebView2...'
 
     if ($RemoveWebView2) {
@@ -708,6 +721,13 @@ function Invoke-Apply {
         Enable-WebView2
     }
     Write-ProgressStatus 25 'Edge WebView2 configured.'
+
+    if ($DisableTextInput) {
+        Write-ProgressStatus 30 'Disabling text input and taskbar search for RAM savings...'
+        Write-Log 'Disabling Text Input Management Service, TextInputHost.exe, and SearchHost.exe.'
+        Disable-TextInput
+        $state.TextInput.DisabledByProfile = $true
+    }
 
     Write-Log 'Applying BCD clock settings.'
     & bcdedit /deletevalue useplatformclock 2>$null | Out-Null
@@ -808,9 +828,17 @@ function Invoke-Restore {
 
     $script:state = $state
     Ensure-WebView2State
+    Ensure-TextInputState
     Write-ProgressStatus 10 'Restoring Edge WebView2...'
     Write-Log 'Restoring Edge WebView2.'
     Enable-WebView2
+
+    if ($state.TextInput.DisabledByProfile) {
+        Write-ProgressStatus 15 'Restoring text input and taskbar search...'
+        Write-Log 'Restoring text input and taskbar search disabled by the profile.'
+        Enable-TextInput
+        $state.TextInput.DisabledByProfile = $false
+    }
 
     Write-ProgressStatus 20 'Restoring BCD clock settings...'
     Write-Log 'Restoring BCD clock settings.'
@@ -914,6 +942,282 @@ function Invoke-PowerOff {
     Write-Log "Activated previous power scheme $previous"
 }
 
+function Get-ShellPackageDirectories {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($packageName in @('MicrosoftWindows.Client.CBS', 'Microsoft.Windows.Search')) {
+        try {
+            $package = Get-AppxPackage -Name $packageName -ErrorAction Stop | Select-Object -First 1
+            if ($package -and $package.InstallLocation -and (Test-Path -LiteralPath $package.InstallLocation)) {
+                $dirs.Add($package.InstallLocation)
+            }
+        } catch { }
+    }
+    foreach ($fallback in @(
+        'C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy',
+        'C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy'
+    )) {
+        if ((Test-Path -LiteralPath $fallback) -and -not $dirs.Contains($fallback)) {
+            $dirs.Add($fallback)
+        }
+    }
+    return $dirs.ToArray()
+}
+
+function Restore-ShellExecutable {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string[]]$Directories
+    )
+    foreach ($dir in $Directories) {
+        $active = Join-Path $dir $Name
+        if (Test-Path -LiteralPath $active) { return $true }
+        $disabled = Get-ChildItem -LiteralPath $dir -Filter "$Name.disabled*" -File -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $disabled) { continue }
+        try {
+            Move-Item -LiteralPath $disabled.FullName -Destination $active -Force -ErrorAction Stop
+            Write-Log "Restored $active from $($disabled.Name)."
+            return $true
+        } catch {
+            Add-Failure "Could not restore ${active}: $($_.Exception.Message)"
+            return $false
+        }
+    }
+    Write-Log "No disabled copy of $Name was found."
+    return $false
+}
+
+function Disable-ShellExecutable {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string[]]$Directories
+    )
+    foreach ($dir in $Directories) {
+        $active = Join-Path $dir $Name
+        if (-not (Test-Path -LiteralPath $active)) {
+            $alreadyDisabled = Get-ChildItem -LiteralPath $dir -Filter "$Name.disabled*" -File -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($alreadyDisabled) {
+                Write-Log "$active is already disabled."
+                return $true
+            }
+            continue
+        }
+        $disabled = Join-Path $dir "$Name.disabled"
+        try {
+            Move-Item -LiteralPath $active -Destination $disabled -Force -ErrorAction Stop
+            Write-Log "Renamed $active to $disabled."
+            return $true
+        } catch {
+            Add-Failure "Could not disable ${active}: $($_.Exception.Message)"
+            return $false
+        }
+    }
+    Write-Log "Could not find $Name to disable."
+    return $false
+}
+
+function Disable-TextInput {
+    $name = 'TextInputManagementService'
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        Add-Failure 'The Text Input Management Service is not installed.'
+        return
+    }
+    if ($svc.Status -eq 'Running') {
+        try {
+            Stop-Service -Name $name -Force -ErrorAction Stop
+            Write-Log 'Stopped Text Input Management Service.'
+        } catch {
+            Write-Log "WARNING: Could not stop ${name}: $($_.Exception.Message)"
+        }
+    }
+    Set-ServiceStartup $name 'Disabled' | Out-Null
+    Get-Process -Name 'SearchHost', 'SearchApp', 'TextInputHost' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $packageDirs = Get-ShellPackageDirectories
+    if (-not (Disable-ShellExecutable -Name 'TextInputHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: Could not rename TextInputHost.exe.'
+    }
+    if (-not (Disable-ShellExecutable -Name 'SearchHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: Could not rename SearchHost.exe.'
+    }
+}
+
+function Enable-TextInput {
+    $name = 'TextInputManagementService'
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        Add-Failure 'The Text Input Management Service is not installed.'
+        return
+    }
+    Get-Process -Name 'SearchHost', 'SearchApp', 'TextInputHost' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $packageDirs = Get-ShellPackageDirectories
+    if (-not (Restore-ShellExecutable -Name 'TextInputHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: TextInputHost.exe is missing and no disabled copy was found.'
+    }
+    if (-not (Restore-ShellExecutable -Name 'SearchHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: SearchHost.exe is missing and no disabled copy was found.'
+    }
+    Set-ServiceStartup $name 'Manual' | Out-Null
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne 'Running') {
+        try {
+            Start-Service -Name $name -ErrorAction Stop
+            Write-Log 'Started Text Input Management Service.'
+        } catch {
+            Write-Log "WARNING: Could not start ${name}: $($_.Exception.Message)"
+            $script:RebootRequired = $true
+        }
+    }
+}
+
+function Invoke-RepairSearch {
+    Write-Log 'Repairing Windows Search.'
+    Write-ProgressStatus 0 'Starting Windows Search repair...'
+    $name = 'WSearch'
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        Add-Failure 'The Windows Search service is not installed.'
+        return
+    }
+
+    Write-ProgressStatus 15 'Stopping Windows Search...'
+    if ($svc.Status -eq 'Running') {
+        try {
+            Stop-Service -Name $name -Force -ErrorAction Stop
+            Write-Log 'Stopped Windows Search.'
+        } catch {
+            Write-Log "WARNING: Could not stop ${name}: $($_.Exception.Message)"
+        }
+    }
+
+    Write-ProgressStatus 30 'Closing Search processes...'
+    foreach ($processName in 'SearchHost', 'SearchApp', 'TextInputHost', 'SearchIndexer', 'SearchProtocolHost', 'SearchFilterHost') {
+        Get-Process -Name $processName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
+
+    Write-ProgressStatus 45 'Restoring the Search UI...'
+    $packageDirs = Get-ShellPackageDirectories
+    if (-not (Restore-ShellExecutable -Name 'SearchHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: SearchHost.exe is missing and no disabled copy was found.'
+    }
+    if (-not (Restore-ShellExecutable -Name 'TextInputHost.exe' -Directories $packageDirs)) {
+        Write-Log 'WARNING: TextInputHost.exe is missing and no disabled copy was found.'
+    }
+
+    Write-ProgressStatus 55 'Resetting the search index...'
+    $indexDir = Join-Path $env:ProgramData 'Microsoft\Search\Data\Applications\Windows'
+    $found = $false
+    foreach ($indexName in 'Windows.db', 'Windows.edb') {
+        $index = Join-Path $indexDir $indexName
+        if (-not (Test-Path -LiteralPath $index)) { continue }
+        $found = $true
+        foreach ($suffix in '', '-shm', '-wal') {
+            $path = "$index$suffix"
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            $backup = "$path.old"
+            try {
+                if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+                Move-Item -LiteralPath $path -Destination $backup -Force -ErrorAction Stop
+                Write-Log "Moved the search index file $path to $backup."
+            } catch {
+                Add-Failure "Could not reset the search index file ${path}: $($_.Exception.Message)"
+            }
+        }
+    }
+    if (-not $found) {
+        Write-Log 'No existing search index database; Windows will create a new one.'
+    }
+
+    Write-ProgressStatus 70 'Enabling Windows Search...'
+    if (-not (Set-ServiceStartup $name 'Automatic')) { return }
+    & sc.exe config $name start= delayed-auto | Out-Null
+
+    Write-ProgressStatus 80 'Starting Windows Search...'
+    try {
+        Start-Service -Name $name -ErrorAction Stop
+        Write-Log 'Started Windows Search.'
+    } catch {
+        Add-Failure "Could not start Windows Search: $($_.Exception.Message)"
+    }
+
+    Write-ProgressStatus 90 'Restarting the taskbar...'
+    $explorer = Get-Process -Name explorer -ErrorAction SilentlyContinue
+    if ($explorer) {
+        $explorer | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        Start-Process -FilePath 'explorer.exe'
+        Write-Log 'Restarted Windows Explorer.'
+    }
+
+    Write-ProgressStatus 100 'Windows Search repaired. Indexing will rebuild in the background.'
+}
+
+function Invoke-TextInputOn {
+    Remove-Item -LiteralPath (Join-Path $root 'reboot-required.txt') -ErrorAction SilentlyContinue
+    Write-ProgressStatus 0 'Enabling text input and search UI...'
+    Write-ProgressStatus 15 'Restoring the text input and search hosts...'
+    Enable-TextInput
+    if ($script:RebootRequired) {
+        Write-ProgressStatus 100 'Text input service enabled. Restart Windows to finish.'
+    } else {
+        Write-ProgressStatus 100 'Text input service enabled.'
+    }
+}
+
+function Invoke-TextInputOff {
+    Remove-Item -LiteralPath (Join-Path $root 'reboot-required.txt') -ErrorAction SilentlyContinue
+    Write-ProgressStatus 0 'Disabling text input and search UI...'
+    Write-ProgressStatus 30 'Disabling the text input and search hosts...'
+    Disable-TextInput
+    if ($script:RebootRequired) {
+        Write-ProgressStatus 100 'Text input disabled. Restart Windows to finish.'
+    } else {
+        Write-ProgressStatus 100 'Text input disabled.'
+    }
+}
+
+function Invoke-InstallStartAllBack {
+    $url = 'https://www.startallback.com/download.php'
+    $out = Join-Path $root 'StartAllBack_Setup.exe'
+    $installer = $null
+
+    if (Test-Path -LiteralPath $out) {
+        $existing = Get-AuthenticodeSignature -LiteralPath $out
+        if ($existing.Status -eq 'Valid' -and $existing.SignerCertificate.Subject -match 'Zinukhov Stanislav') {
+            $installer = $out
+            Write-ProgressStatus 0 'Using the existing official StartAllBack installer...'
+        } else {
+            Write-Log 'The local StartAllBack installer failed signature verification; downloading a fresh copy.'
+            Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not $installer) {
+        Write-ProgressStatus 0 'Downloading the official StartAllBack installer...'
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -MaximumRedirection 10 -ErrorAction Stop
+        } catch {
+            Add-Failure "Could not download the official StartAllBack installer: $($_.Exception.Message)"
+            return
+        }
+        $downloaded = Get-AuthenticodeSignature -LiteralPath $out
+        if ($downloaded.Status -ne 'Valid' -or $downloaded.SignerCertificate.Subject -notmatch 'Zinukhov Stanislav') {
+            Add-Failure 'The downloaded StartAllBack installer failed signature verification.'
+            return
+        }
+        $installer = $out
+    }
+
+    Write-ProgressStatus 60 'Starting the official StartAllBack installer...'
+    try {
+        Start-Process -FilePath $installer
+    } catch {
+        Add-Failure "Could not start the official StartAllBack installer: $($_.Exception.Message)"
+        return
+    }
+    Write-ProgressStatus 100 'Official StartAllBack installer launched. Complete setup and activation there.'
+}
+
 try {
     switch ($Mode) {
         'Apply' { Invoke-Apply }
@@ -921,9 +1225,20 @@ try {
         'PowerOn' { Invoke-PowerOn 'CodyRainy LowLatency Power Plan.pow' 'CodyRainy LowLatency Power Plan' }
         'PowerOff' { Invoke-PowerOff }
         'RepairXbox' { Invoke-RepairXbox }
+        'RepairSearch' { Invoke-RepairSearch }
+        'TextInputOn' { Invoke-TextInputOn }
+        'TextInputOff' { Invoke-TextInputOff }
+        'InstallStartAllBack' { Invoke-InstallStartAllBack }
     }
 } catch {
     Add-Failure "Unexpected error: $($_.Exception.Message)"
+}
+
+$rebootMarkerPath = Join-Path $root 'reboot-required.txt'
+if ($script:RebootRequired) {
+    Set-Content -LiteralPath $rebootMarkerPath -Value '1' -Encoding ASCII
+} else {
+    Remove-Item -LiteralPath $rebootMarkerPath -ErrorAction SilentlyContinue
 }
 
 if ($script:Failures.Count -gt 0) {
