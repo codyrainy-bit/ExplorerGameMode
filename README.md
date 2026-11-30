@@ -42,12 +42,16 @@ Right-click the tray icon and open **Lower Latency and Extra RAM Tweaks**:
 | **Disable 0.5 ms timer** | Releases the app's timer request. | No |
 | **Timer at startup** | Downloads `SetTimerResolution.exe` from the CodyRainy GitHub repository when missing, then adds or removes its startup entry at 0.504 ms. | Yes |
 | **Steam RAM Tweaks** | Installs NoSteamWebHelper-Reloaded 1.3 beside `steam.exe` and trims the working sets of `steam.exe` and every `steamwebhelper.exe` every 10 seconds while Steam is running. Click to turn both on or off. | Yes for the default Steam folder |
-| **Apply LowLatency/RAMTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. Asks whether to disable Edge WebView2 and whether to disable the Text Input Service plus taskbar search UI for extra RAM. After a successful apply, it also runs `Run-Installer.ps1` from the app folder or project root, with the PowerShell window hidden and its messages shown in the app status window. The script installs **StartAllBack**, a faster, cleaner taskbar with the classic Windows look that is lighter than the Windows 11 taskbar and uses less RAM. A successful StartAllBack installation restarts File Explorer. | Yes |
-| **Restore previous settings** | Restores every value saved before the first apply, including Edge WebView2 and the Text Input Service plus taskbar search UI. | Yes |
+| **Windows Security/RAMTweaks** | ON disables Windows Defender features, SmartScreen, Windows Firewall, telemetry, Exploit Guard, and Windows Security Center; OFF restores the backed-up settings. Tamper Protection must already be off manually. Restart required. **This reduces system protection.** | Yes |
+| **Apply LowLatency/RAMTweaks** | Applies the reversible latency profile, process priorities, svchost service-splitting setting, device tweaks, and power plan. Asks whether to remove Edge WebView2, disable the Text Input Service plus taskbar search UI, disable optional background services, apply the safe consumer/telemetry debloat, and optionally remove the consumer apps listed below. The progress window shows cumulative estimated RAM savings, and each choice lists what it breaks. After a successful apply, it also runs `Run-Installer.ps1` from the app folder or project root, with the PowerShell window hidden and its messages shown in the app status window. The script installs **StartAllBack**, a faster, cleaner taskbar with the classic Windows look that is lighter than the Windows 11 taskbar and uses less RAM. A successful StartAllBack installation restarts File Explorer. | Yes |
+| **Restore previous settings** | Restores every value saved before the first apply, including Edge WebView2, the Text Input Service plus taskbar search UI, Background RAM Tweaks, and the safe debloat registry values and scheduled tasks. Apps removed by the optional app cleanup are **not** reinstalled. | Yes |
 | **Repair Xbox/Minecraft Sign-In** | Re-enables the Xbox and Store services, restores or reinstalls Edge WebView2, and re-registers the Xbox, Gaming Services, Store, and Minecraft packages. A restart may be required. | Yes |
 | **Repair Windows Search** | Restores the taskbar Search UI, enables and starts the Windows Search service, resets a damaged search index, restarts the Search processes, and reloads the taskbar. | Yes |
 | **Close Xbox Background Helper** | Closes `XboxPcAppFT.exe` after the Xbox app and its tray icon have fully exited. The tray icon is left alone while Xbox is running. | No |
 | **Text Input + Search UI** | Toggles the Text Input Management Service and the taskbar Search UI by renaming `TextInputHost.exe` and `SearchHost.exe`. Turning it off saves RAM, typically 150-200 MB, but breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Start-menu search still works. | Yes |
+| **Background RAM Tweaks** | One-click toggle that disables optional background services: Windows Search, Connected Devices, Push Notifications, Clipboard History, Now Playing, Diagnostics, Link Tracking, and Windows Backup. Saves typically 65–120 MB. The confirmation lists exactly what breaks. Turning it off restores each service's exact saved startup type and starts the services that were running before. Missing and already-disabled services are skipped; standalone idle Manual services are left alone. | Yes |
+| **GPU Control Panel Service** | Only shown when a supported GPU service is detected. Toggles the NVIDIA Control Panel container (`NVDisplay.ContainerLocalSystem` / `NvContainerLocalSystem`), AMD External Events Utility, or Intel Graphics Command Center. Saves up to ~120 MB on NVIDIA and ~20 MB on AMD/Intel. Games still render. Turning it back on restores the saved startup type and starts the service (or sets Automatic if it was already disabled or has no saved state). | Yes |
+| **Defender Core Service** | OFF disables `MDCoreSvc`, backs up `C:\Program Files\Windows Defender`, and schedules the folder for deletion at the next restart. Saves about 20-25 MB after the restart. ON cancels the removal, restores the folder from the backup, restores the saved startup type, and starts the service. **This removes Windows Defender program files and can break Windows Security, scans/updates, and some repair or servicing operations.** Windows Update, firewall, and Security Center are not changed by this toggle. | Yes |
 | **Close Epic Game Launcher RAM Tweak** | Closes `EpicGamesLauncher.exe`, `EpicOnlineServicesUserHelper.exe`, and `FortniteBootstrapper.exe` to free RAM after a game is running. | No |
 | **CodyRainy LowLatency Power Plan → Turn on** | Imports the `.pow` from the `powerplans` folder (or the tools folder) and activates it as CodyRainy LowLatency Power Plan. | Yes |
 | **CodyRainy LowLatency Power Plan → Turn off (restore previous)** | Restores the plan that was active before the toggle. | Yes |
@@ -83,6 +87,45 @@ When you choose **Apply LowLatency/RAMTweaks**, the app asks whether to disable 
 
 **Apply LowLatency/RAMTweaks** asks about this alongside Edge WebView2. **Restore previous settings** also restores it. To turn it back on directly, use **Text Input + Search UI** in the menu. If the taskbar search box still does not work, use **Repair Windows Search**.
 
+### Background RAM Tweaks
+
+**Background RAM Tweaks** is one yes/no toggle for optional background services. It targets Windows Search (`WSearch`), Connected Devices (`CDPSvc` / `CDPUserSvc*`), Push Notifications (`WpnService` / `WpnUserService*`), Clipboard History (`cbdhsvc*`), Now Playing (`NPSMSvc*`), Diagnostics & Telemetry (`DiagTrack`, `DPS`, `WdiSystemHost`, `WerSvc`, `PcaSvc`), Link Tracking (`TrkWks`), Windows Backup (`SDRSVC`), and a few small support services. Realistic savings are typically 65–120 MB, depending on which services were running.
+
+The confirmation lists what each service breaks: search indexing and Start/File Explorer search, Phone Link and nearby sharing, toast notifications, Win+V history, media controls, troubleshooters/feedback/error reports, compatibility prompts, link tracking between files and shortcuts, and scheduled backups. Xbox, Bluetooth, Dolby, printing, Defender, firewall, Security Center, and Windows Update are not touched.
+
+Before changing anything, the app saves each service's real startup type, delayed-autostart flag, and whether it was running. It skips missing and already-disabled services, and leaves standalone idle Manual services alone. Turning the toggle off restores the exact saved startup types and starts the services that were running before. **Apply LowLatency/RAMTweaks** asks whether to include this toggle; **Restore previous settings** also turns Background RAM Tweaks off and restores the saved service startup types. You can still use the menu item directly to turn it back on.
+
+### Safe consumer/telemetry debloat
+
+**Apply LowLatency/RAMTweaks** can also apply a conservative consumer/telemetry debloat. It turns off ads and suggested content, lock-screen Spotlight suggestions, Widgets/News, Copilot, search highlights, the advertising ID, tailored experiences, and telemetry/feedback scheduled tasks. It typically saves 20-50 MB.
+
+The registry/task debloat itself does **not** remove apps, Defender, firewall, Security Center, Windows Update, Xbox, printing, Bluetooth, Wi-Fi, or drivers. Restore puts back the exact previous registry values and re-enables scheduled tasks that were originally enabled.
+
+Apply also asks separately whether to remove the optional consumer apps from the debloated build: Weather, News, Photos, Calculator, Camera, Clock, Mail/Calendar, Paint, Snipping Tool, Sound Recorder, Media Player, Solitaire, Office Hub, Clipchamp, Teams (consumer), Skype, Maps, People, Feedback Hub, Get Help, Tips, 3D Viewer, Print 3D, Mixed Reality, OneNote, To Do, Phone Link, and Copilot. It keeps Store, Notepad, Xbox, Minecraft, WSL, Hyper-V, hardware control panels, and drivers. **Restore cannot reinstall removed apps**; use the Store if you want them back. This cleanup mainly removes Start menu clutter and may save a small amount of background RAM.
+
+### GPU Control Panel Service
+
+The **GPU Control Panel Service** item appears only when a supported service exists. It detects NVIDIA first (`NVDisplay.ContainerLocalSystem`, then `NvContainerLocalSystem`), then AMD (`AMD External Events Utility`, then `AMD Crash Defender Service`), then Intel (`igfxCUIService` / `Intel(R) Graphics Command Center Service`).
+
+Turning it off disables and stops the service. Games still render with the installed driver, but the vendor control panel, overlay/integration, hotkeys, and some display/color features may stop working. Estimated savings are up to ~120 MB on NVIDIA and ~20 MB on AMD/Intel. Turning it back on restores the saved startup type and starts the service. If it was already disabled before the app first touched it, or no saved state exists, turning it on sets the service to Automatic instead.
+
+### Defender Core Service
+
+The **Defender Core Service** item appears when `MDCoreSvc` or the Windows Defender folder exists. It is a separate, explicit toggle; **Apply LowLatency/RAMTweaks** and **Restore previous settings** do not change it.
+
+Turning it OFF:
+
+- Saves the current `MDCoreSvc` startup type and whether the service was running.
+- Copies `C:\Program Files\Windows Defender` to `C:\ProgramData\CodyRainy\ExplorerGameMode\defender-core-backup` (about 47 MB).
+- Sets `MDCoreSvc` to Disabled.
+- Creates a one-time SYSTEM startup task that takes ownership of the folder and deletes it at the next restart.
+
+`MpDefenderCoreService.exe` is a protected process. It can keep running and using about 20-25 MB until Windows restarts. The menu shows **OFF (restart to finish)** until the folder is gone.
+
+Turning it ON cancels the removal task, restores the folder from the backup, restores the saved startup type and delayed-autostart flag, and starts the service.
+
+**Warning:** this removes Windows Defender's program files. Windows Security and Defender status, scans, updates, and some Windows repair or servicing operations that expect the Defender folder may fail. It is not a supported Microsoft configuration. This toggle does not change Windows Update, firewall, or Security Center. The backup is kept so ON can restore it, but ON cannot rebuild a Defender installation that was already damaged or missing before the backup.
+
 ### Xbox/Minecraft sign-in repair
 
 **Repair Xbox/Minecraft Sign-In** restores the services Xbox and the Microsoft Store need, including AppX deployment, Gaming Services, capability access, and install services. It restores or reinstalls Edge WebView2 and re-registers the Xbox, Gaming Services, Store, and Minecraft packages.
@@ -91,7 +134,7 @@ Some protected services cannot be changed while Windows is running. When that ha
 
 ### Progress window
 
-**Apply LowLatency/RAMTweaks**, **Restore previous settings**, **Repair Xbox/Minecraft Sign-In**, and **Repair Windows Search** show a small progress window with the current step and a percentage. It closes automatically when the operation finishes and then shows the result.
+**Apply LowLatency/RAMTweaks**, **Restore previous settings**, **Repair Xbox/Minecraft Sign-In**, **Repair Windows Search**, **Background RAM Tweaks**, **GPU Control Panel Service**, and **Defender Core Service** show a small progress window with the current step and a percentage. Apply also shows the cumulative estimated RAM saved this run as each RAM-saving step completes. It closes automatically when the operation finishes and then shows the result.
 
 ### Steam RAM Tweaks
 

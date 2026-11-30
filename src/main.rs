@@ -69,6 +69,10 @@ const MENU_REPAIR_XBOX: u32 = 1021;
 const MENU_XBOX_HELPER: u32 = 1022;
 const MENU_TEXT_INPUT: u32 = 1023;
 const MENU_REPAIR_SEARCH: u32 = 1024;
+const MENU_SECURITY_TWEAKS: u32 = 1027;
+const MENU_BACKGROUND_RAM: u32 = 1025;
+const MENU_GPU_PANEL: u32 = 1026;
+const MENU_DEFENDER_CORE: u32 = 1028;
 const CLASS_NAME: &str = "ExplorerGameModeNativeWindow";
 const HINT_CLASS_NAME: &str = "ExplorerGameModeHintWindow";
 const STATUS_CLASS_NAME: &str = "ExplorerGameModeStatusWindow";
@@ -97,6 +101,13 @@ const TIMER_RUN_NAME: &str = "TimerResolution";
 const TIMER_TOOL: &str = "C:\\Explorer Game Mode Tools\\Timer Resolution\\SetTimerResolution.exe";
 const TIMER_URL: &str = "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/SetTimerResolution.exe";
 const REG_SETTINGS: &str = "Software\\CodyRainy\\ExplorerGameMode";
+const REG_MACHINE_SETTINGS: &str = "SOFTWARE\\CodyRainy\\ExplorerGameMode";
+const DEFENDER_CORE_SERVICE_KEY: &str = "SYSTEM\\CurrentControlSet\\Services\\MDCoreSvc";
+const DEFENDER_CORE_FOLDER: &str = "C:\\Program Files\\Windows Defender";
+const DEFENDER_CORE_BACKUP: &str =
+    "C:\\ProgramData\\CodyRainy\\ExplorerGameMode\\defender-core-backup";
+const DEFENDER_CORE_STATE: &str =
+    "C:\\ProgramData\\CodyRainy\\ExplorerGameMode\\defender-core-state.json";
 const STEAM_MOD_DLL_URL: &str =
     "https://raw.githubusercontent.com/codyrainy-bit/ExplorerGameMode/main/tools/steam/umpdc.dll";
 const STEAM_MOD_SYSTEM_URL: &str =
@@ -571,6 +582,114 @@ unsafe fn profile_applied() -> bool {
             == Some("High")
 }
 
+unsafe fn background_ram_applied() -> bool {
+    reg_get_dword(
+        HKEY_LOCAL_MACHINE,
+        REG_MACHINE_SETTINGS,
+        "BackgroundRamApplied",
+    ) == Some(1)
+}
+
+unsafe fn reg_key_exists(root: HKEY, path: &str) -> bool {
+    let Some(key) = reg_open(root, path, KEY_READ) else {
+        return false;
+    };
+    RegCloseKey(key);
+    true
+}
+
+struct GpuPanelTarget {
+    vendor: &'static str,
+    service: &'static str,
+    label: &'static str,
+    typical_mb: u32,
+    breaks: &'static str,
+}
+
+fn gpu_panel_target() -> Option<GpuPanelTarget> {
+    let candidates = [
+        GpuPanelTarget {
+            vendor: "NVIDIA",
+            service: "NVDisplay.ContainerLocalSystem",
+            label: "NVIDIA Control Panel",
+            typical_mb: 120,
+            breaks: "NVIDIA Control Panel, GeForce Experience integration, the NVIDIA overlay, and some display/color settings",
+        },
+        GpuPanelTarget {
+            vendor: "NVIDIA",
+            service: "NvContainerLocalSystem",
+            label: "NVIDIA Container",
+            typical_mb: 80,
+            breaks: "GeForce Experience integration, the NVIDIA overlay, and some NVIDIA background features",
+        },
+        GpuPanelTarget {
+            vendor: "AMD",
+            service: "AMD External Events Utility",
+            label: "AMD Radeon Software",
+            typical_mb: 20,
+            breaks: "AMD Radeon Software hotkeys, display event handling, and some Radeon features",
+        },
+        GpuPanelTarget {
+            vendor: "AMD",
+            service: "AMD Crash Defender Service",
+            label: "AMD Graphics Service",
+            typical_mb: 10,
+            breaks: "AMD crash detection and recovery",
+        },
+        GpuPanelTarget {
+            vendor: "Intel",
+            service: "igfxCUIService",
+            label: "Intel Graphics Command Center",
+            typical_mb: 20,
+            breaks: "Intel Graphics Command Center and some display features",
+        },
+        GpuPanelTarget {
+            vendor: "Intel",
+            service: "Intel(R) Graphics Command Center Service",
+            label: "Intel Graphics Command Center",
+            typical_mb: 20,
+            breaks: "Intel Graphics Command Center and some display features",
+        },
+    ];
+    for candidate in candidates {
+        let path = format!(
+            "SYSTEM\\CurrentControlSet\\Services\\{}",
+            candidate.service
+        );
+        if unsafe { reg_key_exists(HKEY_LOCAL_MACHINE, &path) } {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+unsafe fn gpu_panel_disabled(target: &GpuPanelTarget) -> bool {
+    let path = format!(
+        "SYSTEM\\CurrentControlSet\\Services\\{}",
+        target.service
+    );
+    reg_get_dword(HKEY_LOCAL_MACHINE, &path, "Start") == Some(4)
+}
+
+fn defender_core_present() -> bool {
+    (unsafe { reg_key_exists(HKEY_LOCAL_MACHINE, DEFENDER_CORE_SERVICE_KEY) })
+        || Path::new(DEFENDER_CORE_FOLDER).exists()
+        || Path::new(DEFENDER_CORE_BACKUP).exists()
+}
+
+fn defender_core_disabled() -> bool {
+    (unsafe {
+        reg_get_dword(HKEY_LOCAL_MACHINE, DEFENDER_CORE_SERVICE_KEY, "Start") == Some(4)
+    }) || !Path::new(DEFENDER_CORE_FOLDER).exists()
+}
+
+fn defender_core_pending_reboot() -> bool {
+    (unsafe {
+        reg_get_dword(HKEY_LOCAL_MACHINE, DEFENDER_CORE_SERVICE_KEY, "Start") == Some(4)
+    }) && Path::new(DEFENDER_CORE_FOLDER).exists()
+        && Path::new(DEFENDER_CORE_STATE).exists()
+}
+
 unsafe fn reg_set_dword(root: HKEY, path: &str, name: &str, value: u32) -> bool {
     let Some(key) = reg_open(root, path, KEY_SET_VALUE) else {
         return false;
@@ -716,7 +835,13 @@ unsafe fn load_backup() -> Option<LatencyBackup> {
     Some(backup)
 }
 
-unsafe fn apply_latency_settings(remove_webview2: bool, disable_text_input: bool) -> Result<(), String> {
+unsafe fn apply_latency_settings(
+    remove_webview2: bool,
+    disable_text_input: bool,
+    disable_background_ram: bool,
+    safe_debloat: bool,
+    remove_consumer_apps: bool,
+) -> Result<(), String> {
     if load_backup().is_none() {
         let backup = capture_backup();
         if !save_backup(&backup) {
@@ -788,6 +913,15 @@ unsafe fn apply_latency_settings(remove_webview2: bool, disable_text_input: bool
     }
     if disable_text_input {
         extra_args.push("-DisableTextInput");
+    }
+    if disable_background_ram {
+        extra_args.push("-DisableBackgroundRam");
+    }
+    if safe_debloat {
+        extra_args.push("-SafeDebloat");
+    }
+    if remove_consumer_apps {
+        extra_args.push("-RemoveConsumerApps");
     }
     run_extended_profile_with_args("Apply", &extra_args)?;
     set_operation_progress(100, "Latency tweaks applied. Running Run-Installer.ps1...");
@@ -893,13 +1027,18 @@ unsafe fn restore_latency_settings() -> Result<(), String> {
         &mut failures,
     );
 
-    if failures.is_empty() {
+    if failures.is_empty() && extended.is_ok() {
         reg_delete(HKEY_CURRENT_USER, REG_BACKUP, "BackupValid");
-        extended
+        Ok(())
     } else {
-        let mut message = format!("Could not restore: {}.", failures.join(", "));
+        let mut message = String::new();
+        if !failures.is_empty() {
+            message.push_str(&format!("Could not restore: {}.", failures.join(", ")));
+        }
         if let Err(error) = extended {
-            message.push_str("\n\n");
+            if !message.is_empty() {
+                message.push_str("\n\n");
+            }
             message.push_str(&error);
         }
         Err(message)
@@ -1020,7 +1159,7 @@ unsafe fn run_extended_profile_with_args(
                 if STATUS_ACTIVE.load(Ordering::SeqCst) {
                     read_operation_progress();
                 }
-                if started.elapsed() >= Duration::from_secs(120) {
+                if started.elapsed() >= Duration::from_secs(600) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(
@@ -1110,7 +1249,7 @@ unsafe fn run_elevated(argument: &str) -> Result<(), String> {
             if STATUS_ACTIVE.load(Ordering::SeqCst) {
                 read_operation_progress();
             }
-            if started.elapsed() >= Duration::from_secs(180) {
+            if started.elapsed() >= Duration::from_secs(600) {
                 break;
             }
             continue;
@@ -1155,23 +1294,81 @@ unsafe fn ask_disable_text_input() -> bool {
     ) == IDYES
 }
 
-fn latency_message(apply: bool, remove_webview2: bool, disable_text_input: bool) -> &'static str {
-    if apply {
+unsafe fn ask_disable_background_ram() -> bool {
+    let text = wide(
+        "Also disable optional background services for RAM?\n\nThis typically saves 65-120 MB. It turns off Windows Search indexing, notification push, clipboard history/sync, Phone Link, media controls, diagnostics, backup, link tracking, compatibility prompts, troubleshooters, and error reporting.\n\nWhat stops working: Start menu/File Explorer search, toast notifications, Win+V clipboard history, Phone Link, some media keys/overlays, backup, and some troubleshooters.\n\nBackground RAM Tweaks in the menu restores the exact original startup types and starts services that were running.\n\nDisable optional background services?",
+    );
+    let title = wide("LowLatency/RAMTweaks");
+    MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+
+unsafe fn ask_safe_debloat() -> bool {
+    let text = wide(
+        "Also apply the safe consumer/telemetry debloat?\n\nThis turns off ads and suggested content, lock-screen Spotlight suggestions, Widgets/News, Copilot, search highlights, the advertising ID, tailored experiences, and telemetry/feedback scheduled tasks. It typically saves 20-50 MB of RAM.\n\nIt does not remove apps, Defender, firewall, Windows Update, Xbox, printing, Bluetooth, Wi-Fi, or drivers. Restore LowLatency/RAMTweaks puts the previous registry values back and re-enables the telemetry tasks.\n\nApply the safe debloat?",
+    );
+    let title = wide("LowLatency/RAMTweaks");
+    MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+
+unsafe fn ask_remove_consumer_apps() -> bool {
+    let text = wide(
+        "Also remove the optional consumer apps that your debloated build removed?\n\nThis removes Weather, News, Photos, Calculator, Camera, Clock, Mail/Calendar, Paint, Snipping Tool, Sound Recorder, Media Player, Solitaire, Office Hub, Clipchamp, Teams (consumer), Skype, Maps, People, Feedback Hub, Get Help, Tips, 3D Viewer, Print 3D, Mixed Reality, OneNote, To Do, Phone Link, and Copilot if installed.\n\nIt keeps Store, Notepad, Xbox, Minecraft, WSL, Hyper-V, hardware control panels, and drivers. It does not remove Defender, firewall, Windows Update, printing, Bluetooth, or Wi-Fi.\n\nWarning: Removed apps must be reinstalled from the Store. Restore LowLatency/RAMTweaks cannot reinstall them. This mainly removes Start menu clutter and may save a small amount of background RAM.\n\nRemove these apps?",
+    );
+    let title = wide("LowLatency/RAMTweaks");
+    MessageBoxW(
+        null_mut(),
+        text.as_ptr(),
+        title.as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+
+fn latency_message(
+    apply: bool,
+    remove_webview2: bool,
+    disable_text_input: bool,
+    disable_background_ram: bool,
+    safe_debloat: bool,
+    remove_consumer_apps: bool,
+) -> String {
+    let mut message = if apply {
         match (remove_webview2, disable_text_input) {
             (true, true) => "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nText Input Service and taskbar search UI were disabled to save RAM. To restore the taskbar search box, IMEs, the touch keyboard, handwriting, and emoji input, use 'Text Input + Search UI: ON' or 'Repair Windows Search' in this menu.\n\nRestart Windows for the global timer change to take effect.",
             (true, false) => "LowLatency/RAMTweaks applied.\n\nEdge WebView2 was disabled. Use Repair Xbox/Minecraft Sign-In if Xbox or Minecraft sign-in stops working.\n\nRestart Windows for the global timer change to take effect.",
             (false, true) => "LowLatency/RAMTweaks applied.\n\nText Input Service and taskbar search UI were disabled to save RAM. To restore the taskbar search box, IMEs, the touch keyboard, handwriting, and emoji input, use 'Text Input + Search UI: ON' or 'Repair Windows Search' in this menu.\n\nRestart Windows for the global timer change to take effect.",
             (false, false) => "LowLatency/RAMTweaks applied.\n\nRestart Windows for the global timer change to take effect.",
         }
+        .to_string()
     } else {
-        "Previous latency settings restored."
+        "Previous latency settings restored.".to_string()
+    };
+
+    if apply && disable_background_ram {
+        message.push_str("\n\nBackground RAM Tweaks were included. If search, notifications, clipboard history, Phone Link, or media controls stop working, turn Background RAM Tweaks OFF in this menu to restore the exact original services.");
     }
+    if apply && safe_debloat {
+        message.push_str("\n\nThe safe consumer/telemetry debloat was included. Restore LowLatency/RAMTweaks puts the previous registry values back and re-enables the telemetry tasks.");
+    }
+    if apply && remove_consumer_apps {
+        message.push_str("\n\nOptional consumer apps were removed. Restore LowLatency/RAMTweaks cannot reinstall them; use the Store if you want them back.");
+    }
+    message
 }
 
 unsafe fn run_latency_action(apply: bool) {
     if apply {
         let text = wide(
-            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nYou will be asked whether to remove Edge WebView2 and whether to disable the Text Input Service plus taskbar search UI for extra RAM savings. Disabling them breaks the taskbar search box and other text input features; you can repair them from this menu.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
+            "This applies the latency registry profile, BCD clock settings, process priorities, the svchost service-splitting setting, selected device changes, power plans, and the DPC Checker startup entry.\n\nYou will be asked whether to remove Edge WebView2, whether to disable the Text Input Service plus taskbar search UI, whether to disable optional background services, whether to apply the safe consumer/telemetry debloat, and whether to remove optional consumer apps. Each choice lists what it breaks. Registry, task, service, and WebView2 changes can be restored from this menu; removed apps must be reinstalled from the Store.\n\nBluetooth and Wi-Fi are not touched.\n\nContinue?",
         );
         let title = wide("Lower Latency and Extra RAM Tweaks");
         let choice = MessageBoxW(
@@ -1187,6 +1384,9 @@ unsafe fn run_latency_action(apply: bool) {
 
     let remove_webview2 = apply && ask_remove_webview2();
     let disable_text_input = apply && ask_disable_text_input();
+    let disable_background_ram = apply && ask_disable_background_ram();
+    let safe_debloat = apply && ask_safe_debloat();
+    let remove_consumer_apps = apply && ask_remove_consumer_apps();
 
     if STATUS_ACTIVE.swap(true, Ordering::SeqCst) {
         show_info(
@@ -1210,26 +1410,32 @@ unsafe fn run_latency_action(apply: bool) {
     open_operation_status(heading, initial);
 
     let argument = if apply {
-        match (remove_webview2, disable_text_input) {
-            (true, true) => "--apply-latency-remove-webview2-disable-textinput",
-            (true, false) => "--apply-latency-remove-webview2",
-            (false, true) => "--apply-latency-disable-textinput",
-            (false, false) => "--apply-latency",
-        }
+        let flags = (remove_webview2 as u8)
+            | ((disable_text_input as u8) << 1)
+            | ((disable_background_ram as u8) << 2)
+            | ((safe_debloat as u8) << 3)
+            | ((remove_consumer_apps as u8) << 4);
+        format!("--apply-latency-{flags}")
     } else {
-        "--restore-latency"
+        "--restore-latency".to_string()
     };
 
     std::thread::spawn(move || {
         let result = unsafe {
             if admin {
                 if apply {
-                    apply_latency_settings(remove_webview2, disable_text_input)
+                    apply_latency_settings(
+                        remove_webview2,
+                        disable_text_input,
+                        disable_background_ram,
+                        safe_debloat,
+                        remove_consumer_apps,
+                    )
                 } else {
                     restore_latency_settings()
                 }
             } else {
-                run_elevated(argument)
+                run_elevated(&argument)
             }
         };
         STATUS_ACTIVE.store(false, Ordering::SeqCst);
@@ -1248,7 +1454,14 @@ unsafe fn run_latency_action(apply: bool) {
                 }
                 show_info(
                     "Lower Latency and Extra RAM Tweaks",
-                    latency_message(apply, remove_webview2, disable_text_input),
+                    &latency_message(
+                        apply,
+                        remove_webview2,
+                        disable_text_input,
+                        disable_background_ram,
+                        safe_debloat,
+                        remove_consumer_apps,
+                    ),
                 );
                 prompt_restart_if_needed();
             }
@@ -1281,10 +1494,23 @@ unsafe fn run_latency_action(apply: bool) {
     });
 }
 
-fn latency_helper(apply: bool, remove_webview2: bool, disable_text_input: bool) -> i32 {
+fn latency_helper(
+    apply: bool,
+    remove_webview2: bool,
+    disable_text_input: bool,
+    disable_background_ram: bool,
+    safe_debloat: bool,
+    remove_consumer_apps: bool,
+) -> i32 {
     let result = unsafe {
         if apply {
-            apply_latency_settings(remove_webview2, disable_text_input)
+            apply_latency_settings(
+                remove_webview2,
+                disable_text_input,
+                disable_background_ram,
+                safe_debloat,
+                remove_consumer_apps,
+            )
         } else {
             restore_latency_settings()
         }
@@ -1293,7 +1519,14 @@ fn latency_helper(apply: bool, remove_webview2: bool, disable_text_input: bool) 
         Ok(()) => {
             show_info(
                 "Lower Latency and Extra RAM Tweaks",
-                latency_message(apply, remove_webview2, disable_text_input),
+                &latency_message(
+                    apply,
+                    remove_webview2,
+                    disable_text_input,
+                    disable_background_ram,
+                    safe_debloat,
+                    remove_consumer_apps,
+                ),
             );
             prompt_restart_if_needed();
             0
@@ -1776,6 +2009,61 @@ fn power_helper(mode: &str) -> i32 {
     match unsafe { run_extended_profile(mode) } {
         Ok(()) => {
             show_info("CodyRainy power plan", power_message(mode));
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+unsafe fn windows_security_tweaks_enabled() -> bool {
+    reg_get_dword(
+        HKEY_CURRENT_USER,
+        REG_SETTINGS,
+        "WindowsSecurityTweaksEnabled",
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+unsafe fn run_windows_security_action(enable: bool) {
+    if enable {
+        let choice = MessageBoxW(
+            null_mut(),
+            wide("This disables Windows Defender features, SmartScreen, Windows Firewall, telemetry, Windows Defender Exploit Guard, and Windows Security Center.\n\nThis reduces system protection. Tamper Protection must already be OFF in Windows Security; it will not be bypassed. Your current values are backed up so OFF can restore them. A restart may be required.\n\nContinue?").as_ptr(),
+            wide("Windows Security/RAMTweaks").as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        );
+        if choice != IDYES {
+            return;
+        }
+    }
+    if IsUserAnAdmin() != 0 {
+        let _ = windows_security_helper(enable);
+        return;
+    }
+    let argument = if enable {
+        "--security-on"
+    } else {
+        "--security-off"
+    };
+    if let Err(error) = run_elevated(argument) {
+        show_error(&error);
+    }
+}
+
+fn windows_security_helper(enable: bool) -> i32 {
+    let mode = if enable { "SecurityOn" } else { "SecurityOff" };
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            let message = if enable {
+                "Windows Security/RAMTweaks is ON.\n\nThe selected Defender, SmartScreen, Firewall, telemetry, Exploit Guard, and Security Center settings were disabled. Restart Windows to finish."
+            } else {
+                "Windows Security/RAMTweaks is OFF.\n\nYour previous security settings were restored. Restart Windows to finish restoring everything."
+            };
+            show_info("Windows Security/RAMTweaks", message);
             0
         }
         Err(error) => {
@@ -2414,6 +2702,232 @@ fn text_input_helper(enable: bool) -> i32 {
     }
 }
 
+fn background_ram_message(enable: bool) -> String {
+    if enable {
+        "Background RAM Tweaks are ON.\n\nEstimated RAM savings: typically 65–120 MB (actual varies by PC).\n\nEach service's original startup type was saved. Missing and already-disabled services were skipped; standalone idle Manual services were left alone.\n\nIf search, notifications, clipboard history, media controls, diagnostics, link tracking, or backup stop working, click Background RAM Tweaks again to turn it OFF. That restores the exact saved startup types and starts the services that were running before.\n\nA restart may be required.".to_string()
+    } else {
+        "Background RAM Tweaks are OFF.\n\nRestored the saved startup types and started the services that were running before. Search, notifications, clipboard history, media controls, diagnostics, link tracking, and backup should work again.\n\nServices that were already disabled or missing before the tweak were left unchanged. A restart may be required.".to_string()
+    }
+}
+
+unsafe fn run_background_ram_action(enable: bool) {
+    if enable {
+        let text = wide(
+            "Disable optional background services to save RAM?\n\nThis will disable these optional services when they are present and active:\n• Windows Search — search indexing, Start menu search, File Explorer search, StartAllBack search\n• Connected Devices — Phone Link, nearby sharing\n• Push Notifications — toast and app notifications\n• Clipboard History — Win+V history and sync; normal copy/paste still works\n• Now Playing — media controls in Quick Settings\n• Diagnostics & Telemetry — troubleshooters, feedback, error reports, compatibility prompts, and diagnostic host services\n• Link Tracking — tracking links between files and shortcuts\n• Windows Backup — scheduled backups\n\nEstimated RAM savings: typically 65–120 MB. Actual savings vary by PC.\n\nEach service's current startup type is saved first. Missing and already-disabled services are skipped; standalone idle Manual services are left alone. If anything breaks, click Background RAM Tweaks again to turn it OFF. That restores the exact saved startup types and starts the services that were running before. Xbox, Bluetooth, Dolby, printing, Defender, firewall, Security Center, and Windows Update are not touched.\n\nA restart may be required. Continue?",
+        );
+        let title = wide("Background RAM Tweaks");
+        if MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return;
+        }
+    }
+
+    let mode = if enable {
+        "BackgroundRamOn"
+    } else {
+        "BackgroundRamOff"
+    };
+    if IsUserAnAdmin() != 0 {
+        match run_extended_profile(mode) {
+            Ok(()) => {
+                show_info("Background RAM Tweaks", &background_ram_message(enable));
+                prompt_restart_if_needed();
+            }
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if enable {
+        "--background-ram-on"
+    } else {
+        "--background-ram-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn background_ram_helper(enable: bool) -> i32 {
+    let mode = if enable {
+        "BackgroundRamOn"
+    } else {
+        "BackgroundRamOff"
+    };
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            show_info("Background RAM Tweaks", &background_ram_message(enable));
+            prompt_restart_if_needed();
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+fn gpu_panel_message(enable: bool, target: &GpuPanelTarget) -> String {
+    if enable {
+        format!(
+            "{} is ON.\n\nThe service startup type was restored or set to Automatic, and the service was started. {} and its settings should work again.\n\nA restart may be required.",
+            target.label, target.label
+        )
+    } else {
+        format!(
+            "{} is OFF.\n\nEstimated RAM savings: up to ~{} MB (actual varies by PC). Games still render with the installed driver.\n\nIf you need {} back, turn it ON from this menu. That restores the saved startup type and starts the service again (or enables it if it was already disabled or no saved state exists).",
+            target.label, target.typical_mb, target.label
+        )
+    }
+}
+
+unsafe fn run_gpu_panel_action(enable: bool, target: &GpuPanelTarget) {
+    if !enable {
+        let text = wide(&format!(
+            "Disable the {} service?\n\nThis disables the {} service from {} ({}). It stops {}.\n\nGames still render with the installed driver.\n\nEstimated RAM savings: up to ~{} MB. The progress window reports the estimate.\n\nTurn it back ON from this menu to restore the service and {}. Continue?",
+            target.label, target.label, target.vendor, target.service, target.breaks, target.typical_mb, target.label
+        ));
+        let title = wide(target.label);
+        if MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return;
+        }
+    }
+
+    let mode = if enable { "GpuPanelOn" } else { "GpuPanelOff" };
+    if IsUserAnAdmin() != 0 {
+        match run_extended_profile(mode) {
+            Ok(()) => {
+                show_info(target.label, &gpu_panel_message(enable, target));
+                prompt_restart_if_needed();
+            }
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if enable {
+        "--gpu-panel-on"
+    } else {
+        "--gpu-panel-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn gpu_panel_helper(enable: bool) -> i32 {
+    let Some(target) = gpu_panel_target() else {
+        show_error("No supported GPU control panel service was found.");
+        return 1;
+    };
+    let mode = if enable { "GpuPanelOn" } else { "GpuPanelOff" };
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            show_info(target.label, &gpu_panel_message(enable, &target));
+            prompt_restart_if_needed();
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
+fn defender_core_message(enable: bool) -> String {
+    if enable {
+        "Microsoft Defender Core Service is ON.\n\nThe Windows Defender folder was restored from the backup, MDCoreSvc was set back to its saved startup type, and the service was started.\n\nWindows Security, Defender status, scans, updates, and servicing operations that use the Defender folder should work again.\n\nA restart may be required.".to_string()
+    } else if Path::new(DEFENDER_CORE_FOLDER).exists() {
+        format!(
+            "Microsoft Defender Core Service is OFF.\n\nMDCoreSvc is disabled. The Windows Defender folder is backed up to:\n{DEFENDER_CORE_BACKUP}\n\nThe folder removal is scheduled for the next restart. MpDefenderCoreService.exe is a protected process, so it may keep using about 20–25 MB until you restart.\n\nAfter the restart, Windows Security, Defender scans and updates, and some Windows repair or servicing operations that expect the Defender folder may fail. This is not a supported Microsoft configuration.\n\nTurn it ON from this menu to cancel the removal, restore the folder from the backup, and start the service again."
+        )
+    } else {
+        "Microsoft Defender Core Service is OFF.\n\nThe Windows Defender folder is gone and MDCoreSvc is disabled. The backup remains in ProgramData so you can turn it ON again.\n\nWindows Security, Defender scans and updates, and some Windows repair or servicing operations that expect the Defender folder may fail. This is not a supported Microsoft configuration.\n\nTurn it ON from this menu to restore the folder from the backup and start the service again.".to_string()
+    }
+}
+
+unsafe fn run_defender_core_action(enable: bool) {
+    if !enable {
+        let text = wide(
+            "Disable Microsoft Defender Core Service and remove its Windows Defender folder?\n\nThis sets MDCoreSvc to Disabled, backs up C:\\Program Files\\Windows Defender, and schedules the folder for deletion at the next restart.\n\nMpDefenderCoreService.exe is a protected process. It may keep using about 20–25 MB until you restart, and the folder may not disappear immediately.\n\nWhat can break: Windows Security and Defender status, scans, updates, and some Windows repair or servicing operations that expect the Defender folder. This is not a supported Microsoft configuration. Windows Update, firewall, and Security Center services are not changed by this toggle.\n\nTurn it ON from this menu to cancel the removal, restore the folder from the backup, and start the service again. Continue?",
+        );
+        let title = wide("Microsoft Defender Core Service");
+        if MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return;
+        }
+    }
+
+    let mode = if enable {
+        "DefenderCoreOn"
+    } else {
+        "DefenderCoreOff"
+    };
+    if IsUserAnAdmin() != 0 {
+        match run_extended_profile(mode) {
+            Ok(()) => {
+                show_info(
+                    "Microsoft Defender Core Service",
+                    &defender_core_message(enable),
+                );
+                prompt_restart_if_needed();
+            }
+            Err(error) => show_error(&error),
+        }
+        return;
+    }
+
+    let argument = if enable {
+        "--defender-core-on"
+    } else {
+        "--defender-core-off"
+    };
+    match run_elevated(argument) {
+        Ok(()) => {}
+        Err(error) => show_error(&error),
+    }
+}
+
+fn defender_core_helper(enable: bool) -> i32 {
+    let mode = if enable {
+        "DefenderCoreOn"
+    } else {
+        "DefenderCoreOff"
+    };
+    match unsafe { run_extended_profile(mode) } {
+        Ok(()) => {
+            show_info(
+                "Microsoft Defender Core Service",
+                &defender_core_message(enable),
+            );
+            prompt_restart_if_needed();
+            0
+        }
+        Err(error) => {
+            show_error(&error);
+            1
+        }
+    }
+}
+
 unsafe fn run_steam_tweaks_action(enable: bool) {
     if IsUserAnAdmin() != 0 {
         if enable {
@@ -2842,6 +3356,10 @@ fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
             "Steam RAM Tweaks",
             "Installs the Steam WebHelper mod and trims Steam + Steam WebHelper working sets every 10 seconds while Steam is running. Turn it off if you notice stutter.",
         )),
+        MENU_SECURITY_TWEAKS => Some((
+            "Windows Security/RAMTweaks",
+            "Disables Windows Defender features, SmartScreen, Windows Firewall, telemetry, Exploit Guard, and Windows Security Center to reduce background use. This lowers system protection and requires a restart. Tamper Protection must already be OFF in Windows Security; it is never bypassed. Your previous values are backed up, and OFF restores them.",
+        )),
         MENU_XBOX_HELPER => Some((
             "Close Xbox Background Helper",
             "Closes XboxPcAppFT.exe about 20 seconds after the Xbox app and its tray icon have fully exited. The Xbox tray icon is left alone.",
@@ -2850,17 +3368,29 @@ fn menu_hint(item: u32) -> Option<(&'static str, &'static str)> {
             "Text Input + Search UI",
             "Disables the Text Input Management Service and renames TextInputHost.exe and SearchHost.exe to .disabled to save RAM. This breaks the taskbar search box, IMEs, the touch keyboard, handwriting, emoji input, and some text input features. Turn it back on here to restore them; Repair Windows Search also restores them.",
         )),
+        MENU_BACKGROUND_RAM => Some((
+            "Background RAM Tweaks",
+            "Disables optional background services to save RAM: Windows Search, Connected Devices, Push Notifications, Clipboard History, Now Playing, Diagnostics, Link Tracking, and Windows Backup. Estimated savings: typically 65–120 MB. This breaks search indexing, notifications, Win+V history, media controls, troubleshooters, compatibility prompts, link tracking, and backups. It saves each service's original startup type first, so turning it OFF restores exactly what was there and starts the services that were running before. Xbox, Bluetooth, Dolby, printing, Defender, firewall, Security Center, and Windows Update are not touched.",
+        )),
+        MENU_GPU_PANEL => Some((
+            "GPU Control Panel Service",
+            "Turns off the detected GPU vendor's control-panel service: NVIDIA Display Container LS (NVDisplay.Container.exe) or NVIDIA Container (nvcontainer.exe), AMD External Events Utility, or Intel Graphics Command Center. This stops the control panel, overlay, and some display/color features, but games still render. Estimated savings: up to ~120 MB on NVIDIA, ~20 MB on AMD/Intel. Turning it back ON restores the saved startup type and starts the service again (or enables it if it was already disabled or no saved state exists).",
+        )),
+        MENU_DEFENDER_CORE => Some((
+            "Microsoft Defender Core Service",
+            "Disables MDCoreSvc and removes C:\\Program Files\\Windows Defender at the next restart to free about 20–25 MB. Keeps a backup; turn it ON to cancel removal, restore the folder, and start the service. Windows Security, Defender scans/updates, and some repair/servicing operations may fail while OFF.",
+        )),
         MENU_REPAIR_SEARCH => Some((
             "Repair Windows Search",
             "Restores the Search UI if its executable was disabled, enables and starts the Windows Search service, resets a damaged search index, restarts the Search processes, and reloads the taskbar. The index rebuilds in the background.",
         )),
         MENU_LATENCY_APPLY => Some((
             "Apply LowLatency/RAMTweaks",
-            "Applies the reversible low-latency profile and asks whether to remove Edge WebView2 and disable the Text Input Service plus taskbar search UI for extra RAM savings. Then it installs StartAllBack, a faster, cleaner taskbar with the classic Windows look. StartAllBack is lighter than the Windows 11 taskbar, so it uses less RAM and keeps the desktop feeling snappy. A successful install restarts Explorer. WebView2 removal can break Xbox/Minecraft sign-in; text input/search changes break the taskbar search box and can be repaired from this menu.",
+            "Applies the reversible low-latency profile and asks whether to remove Edge WebView2, disable the Text Input Service plus taskbar search UI, disable optional background services, and apply the safe consumer/telemetry debloat. The progress window shows cumulative estimated RAM savings. Each choice lists what it breaks and can be restored from this menu. Then it installs StartAllBack, a faster, cleaner taskbar with the classic Windows look. A successful install restarts Explorer.",
         )),
         MENU_LATENCY_RESTORE => Some((
             "Restore previous settings",
-            "Restores every saved registry, service, process, device, power-plan, Edge WebView2, and text-input change.",
+            "Restores every saved registry, scheduled task, service, process, device, power-plan, Edge WebView2, text-input, Background RAM, and safe debloat change. The GPU Control Panel Service toggle is separate.",
         )),
         MENU_REPAIR_XBOX => Some((
             "Repair Xbox/Minecraft Sign-In",
@@ -2932,6 +3462,12 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Steam RAM Tweaks: OFF"
     });
+    let security_on = windows_security_tweaks_enabled();
+    let security_tweaks = wide(if security_on {
+        "Windows Security/RAMTweaks: ON"
+    } else {
+        "Windows Security/RAMTweaks: OFF"
+    });
     let xbox_helper_on = close_xbox_helper_enabled();
     let xbox_helper = wide(if xbox_helper_on {
         "Close Xbox Background Helper: ON"
@@ -2944,6 +3480,40 @@ unsafe fn show_tray_menu(window: HWND) {
     } else {
         "Text Input + Search UI: OFF"
     });
+    let background_ram_on = background_ram_applied();
+    let background_ram = wide(if background_ram_on {
+        "Background RAM Tweaks: ON"
+    } else {
+        "Background RAM Tweaks: OFF"
+    });
+    let gpu_target = gpu_panel_target();
+    let gpu_panel_on = gpu_target
+        .as_ref()
+        .map(|target| !gpu_panel_disabled(target))
+        .unwrap_or(false);
+    let gpu_panel = gpu_target.as_ref().map(|target| {
+        let text = if gpu_panel_on {
+            format!("{}: ON", target.label)
+        } else {
+            format!("{}: OFF", target.label)
+        };
+        wide(&text)
+    });
+    let defender_core_off = defender_core_disabled();
+    let defender_core = if defender_core_present() {
+        let text = if defender_core_off {
+            if defender_core_pending_reboot() {
+                "Defender Core Service: OFF (restart to finish)"
+            } else {
+                "Defender Core Service: OFF"
+            }
+        } else {
+            "Defender Core Service: ON"
+        };
+        Some(wide(text))
+    } else {
+        None
+    };
     let apply = wide("Apply LowLatency/RAMTweaks (admin)...");
     let close_epic = wide("Close Epic Game Launcher RAM Tweak");
     let restore_latency = wide("Restore previous settings (admin)...");
@@ -3011,6 +3581,12 @@ unsafe fn show_tray_menu(window: HWND) {
     );
     AppendMenuW(
         submenu,
+        MF_STRING | if security_on { MF_CHECKED } else { 0 },
+        MENU_SECURITY_TWEAKS as usize,
+        security_tweaks.as_ptr(),
+    );
+    AppendMenuW(
+        submenu,
         MF_STRING | if xbox_helper_on { MF_CHECKED } else { 0 },
         MENU_XBOX_HELPER as usize,
         xbox_helper.as_ptr(),
@@ -3021,6 +3597,28 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_TEXT_INPUT as usize,
         text_input.as_ptr(),
     );
+    AppendMenuW(
+        submenu,
+        MF_STRING | if background_ram_on { MF_CHECKED } else { 0 },
+        MENU_BACKGROUND_RAM as usize,
+        background_ram.as_ptr(),
+    );
+    if let Some(gpu_panel) = &gpu_panel {
+        AppendMenuW(
+            submenu,
+            MF_STRING | if gpu_panel_on { MF_CHECKED } else { 0 },
+            MENU_GPU_PANEL as usize,
+            gpu_panel.as_ptr(),
+        );
+    }
+    if let Some(defender_core) = &defender_core {
+        AppendMenuW(
+            submenu,
+            MF_STRING | if defender_core_off { 0 } else { MF_CHECKED },
+            MENU_DEFENDER_CORE as usize,
+            defender_core.as_ptr(),
+        );
+    }
     AppendMenuW(submenu, MF_SEPARATOR, 0, null());
     AppendMenuW(
         submenu,
@@ -3118,8 +3716,19 @@ unsafe fn show_tray_menu(window: HWND) {
         MENU_LATENCY_DISABLE => disable_timer(),
         MENU_TIMER_STARTUP => run_timer_startup_action(!timer_startup_enabled()),
         MENU_STEAM_TWEAKS => run_steam_tweaks_action(!steam_tweaks_active()),
+        MENU_SECURITY_TWEAKS => {
+            run_windows_security_action(!windows_security_tweaks_enabled())
+        }
         MENU_XBOX_HELPER => run_xbox_helper_action(!close_xbox_helper_enabled()),
         MENU_TEXT_INPUT => run_text_input_action(!text_input_service_enabled()),
+        MENU_BACKGROUND_RAM => run_background_ram_action(!background_ram_applied()),
+        MENU_GPU_PANEL => {
+            match gpu_panel_target() {
+                Some(target) => run_gpu_panel_action(gpu_panel_disabled(&target), &target),
+                None => show_error("No supported GPU control panel service was found."),
+            }
+        }
+        MENU_DEFENDER_CORE => run_defender_core_action(defender_core_disabled()),
         MENU_CLOSE_EPIC => close_epic_launcher(),
         MENU_LATENCY_APPLY => run_latency_action(true),
         MENU_LATENCY_RESTORE => {
@@ -3432,35 +4041,54 @@ fn run() -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
+    if let Some(argument) = arguments.iter().find(|argument| {
+        argument
+            .strip_prefix("--apply-latency-")
+            .map(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+    }) {
+        let flags = argument
+            .strip_prefix("--apply-latency-")
+            .and_then(|suffix| suffix.parse::<u8>().ok())
+            .unwrap_or(0);
+        std::process::exit(latency_helper(
+            true,
+            flags & 1 != 0,
+            flags & 2 != 0,
+            flags & 4 != 0,
+            flags & 8 != 0,
+            flags & 16 != 0,
+        ));
+    }
     if arguments
         .iter()
         .any(|argument| argument == "--apply-latency-remove-webview2-disable-textinput")
     {
-        std::process::exit(latency_helper(true, true, true));
+        std::process::exit(latency_helper(true, true, true, false, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--apply-latency-disable-textinput")
     {
-        std::process::exit(latency_helper(true, false, true));
+        std::process::exit(latency_helper(true, false, true, false, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--apply-latency-remove-webview2")
     {
-        std::process::exit(latency_helper(true, true, false));
+        std::process::exit(latency_helper(true, true, false, false, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--apply-latency")
     {
-        std::process::exit(latency_helper(true, false, false));
+        std::process::exit(latency_helper(true, false, false, false, false, false));
     }
     if arguments
         .iter()
         .any(|argument| argument == "--restore-latency")
     {
-        std::process::exit(latency_helper(false, false, false));
+        std::process::exit(latency_helper(false, false, false, false, false, false));
     }
     if arguments
         .iter()
@@ -3474,6 +4102,27 @@ fn main() {
     {
         std::process::exit(repair_search_helper());
     }
+    if arguments.iter().any(|argument| argument == "--security-on") {
+        std::process::exit(windows_security_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--security-off")
+    {
+        std::process::exit(windows_security_helper(false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--defender-core-on")
+    {
+        std::process::exit(defender_core_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--defender-core-off")
+    {
+        std::process::exit(defender_core_helper(false));
+    }
     if arguments
         .iter()
         .any(|argument| argument == "--text-input-on")
@@ -3485,6 +4134,30 @@ fn main() {
         .any(|argument| argument == "--text-input-off")
     {
         std::process::exit(text_input_helper(false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--background-ram-on")
+    {
+        std::process::exit(background_ram_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--background-ram-off")
+    {
+        std::process::exit(background_ram_helper(false));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--gpu-panel-on")
+    {
+        std::process::exit(gpu_panel_helper(true));
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--gpu-panel-off")
+    {
+        std::process::exit(gpu_panel_helper(false));
     }
     for (flag, mode) in [("--power-on", "PowerOn"), ("--power-off", "PowerOff")] {
         if arguments.iter().any(|argument| argument == flag) {
